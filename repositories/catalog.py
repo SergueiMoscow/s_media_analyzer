@@ -13,10 +13,18 @@ async def get_storage_path(session: AsyncSession, storage_id: UUID) -> str | Non
 
 
 async def find_catalog_file_id(session: AsyncSession, full_path: str) -> UUID | None:
-    stmt = text(f'SELECT id FROM {settings.CATALOG_SCHEMA}.files WHERE name = :name')
+    """Идентификатор активного файла каталога по полному пути (иначе — None)."""
+    stmt = text(
+        f'SELECT id FROM {settings.CATALOG_SCHEMA}.files '
+        f"WHERE name = :name AND status = 'active'"
+    )
     return (await session.execute(stmt, {'name': full_path})).scalar()
 
 
 async def catalog_file_exists(session: AsyncSession, catalog_file_id: UUID) -> bool:
-    stmt = text(f'SELECT 1 FROM {settings.CATALOG_SCHEMA}.files WHERE id = :id')
+    """Есть ли активный файл каталога с этим id (неактивные считаются удалёнными)."""
+    stmt = text(
+        f'SELECT 1 FROM {settings.CATALOG_SCHEMA}.files '
+        f"WHERE id = :id AND status = 'active'"
+    )
     return (await session.execute(stmt, {'id': catalog_file_id})).scalar() is not None

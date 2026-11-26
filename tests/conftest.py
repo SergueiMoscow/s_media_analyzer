@@ -58,7 +58,10 @@ def catalog_stub():
             )
         )
         session.execute(
-            sa_text(f'CREATE TABLE IF NOT EXISTS {schema}.files (id uuid PRIMARY KEY, name text);')
+            sa_text(
+                f'CREATE TABLE IF NOT EXISTS {schema}.files '
+                f"(id uuid PRIMARY KEY, name text, status text NOT NULL DEFAULT 'active');"
+            )
         )
         session.commit()
     yield schema

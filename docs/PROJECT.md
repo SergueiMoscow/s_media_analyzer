@@ -160,8 +160,9 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 
 6. **Сверка с каталогом** (`services/reconcile.py`): для файлов без
    `catalog_file_id` строит полный путь как сервис (`os.path.join(storage.path,
-   folder_path, filename)`) и ищет `files.id` по `files.name`; также сбрасывает
-   `catalog_file_id`, если записи в каталоге больше нет.
+   folder_path, filename)`) и ищет `files.id` по `files.name` среди **активных**
+   записей (`files.status = 'active'`); также сбрасывает `catalog_file_id`, если
+   активной записи в каталоге больше нет (запись удалена или `status != 'active'`).
 
 ## 6. API-эндпоинты
 
@@ -180,9 +181,10 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 | `GET /scanned-files/{id}/analysis` | статусы обработки |
 | `POST /scanned-files/{id}/rescan` | повторный анализ, 202 |
 | `PUT /scanned-files/catalog-links` | записать/очистить связь с каталогом (`catalog_file_id` может быть `null`) |
+| `DELETE /catalog-files/{catalog_file_id}/link` | снять связь с каталогом у всех `scanned_files` с этим `catalog_file_id` (идемпотентно; ответ `{"unlinked": N}`) |
 | `GET /catalog-files/{catalog_file_id}/faces` и `/geo` | данные по уже связанному файлу (404 если нет связи) |
 | `GET /faces/{id}` | лицо → `FaceOut` (404 если нет) |
-| `PATCH /faces/{id}` | подтвердить/отклонить/назначить/снять (при назначении `person_id` + `name` создаёт имя); `promote` → `FaceUpdateResult` |
+| `PATCH /faces/{id}` | подтвердить/отклонить/назначить/снять (при назначении `person_id` + `name` создаёт имя); `promote` → `FaceUpdateResult`. После изменения синхронизирует `person_id` кластера: кластер назван, только если **все** его не-`rejected` лица имеют один и тот же не-null `person_id` |
 | `GET /faces/{id}/thumbnail` | вырезка (`size`, кэш-заголовки; при отсутствии файла — on-the-fly) |
 | `GET /clusters` | фильтры `unassigned`, `ignored`, `min_size`, сортировка по size desc → `Page[ClusterOut]` |
 | `GET /clusters/{id}/faces` | лица кластера |

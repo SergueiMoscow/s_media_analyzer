@@ -65,6 +65,9 @@ async def patch_face(face_id: int, body: FaceUpdate, session=Depends(get_session
     if body.status is not None:
         face.status = body.status
 
+    # autoflush=False: синхронизируем изменения с БД до того, как сверка кластера
+    # начнёт читать person_id/status лиц.
+    await session.flush()
     await reconcile_cluster_person(session, face.cluster_id)
 
     files_to_promote: list[PromoteItem] = []

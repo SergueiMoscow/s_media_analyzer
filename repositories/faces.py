@@ -271,20 +271,32 @@ async def assign_cluster(
 async def reconcile_cluster_person(session: AsyncSession, cluster_id: int | None) -> None:
     """Синхронизирует face_clusters.person_id с person_id не-rejected лиц кластера.
 
-    Если у кластера ровно один различный (не null) ``person_id`` — проставляет его;
-    ноль или несколько — сбрасывает в ``None``.
+    Кластер получает ``person_id``, только если **все** его не-``rejected`` лица
+    имеют один и тот же не-null ``person_id``. Иначе (часть лиц без имени, разные
+    люди, нет не-rejected лиц) — ``None``.
+
+    Перед чтением лиц берётся блокировка строки кластера (``SELECT ... FOR
+    UPDATE``). Порядок «flush лица → блокировка → чтение → обновление» сериализует
+    параллельные ``PATCH /faces/{id}``, иначе два одновременных запроса не видят
+    изменения друг друга и кластер остаётся без имени.
     """
     if cluster_id is None:
         return
+    await session.execute(
+        select(FaceCluster.id).where(FaceCluster.id == cluster_id).with_for_update()
+    )
     person_ids = (
         await session.execute(
-            select(Face.person_id)
-            .where(Face.cluster_id == cluster_id, Face.status != 'rejected')
-            .where(Face.person_id.is_not(None))
-            .distinct()
+            select(Face.person_id).where(
+                Face.cluster_id == cluster_id, Face.status != 'rejected'
+            )
         )
     ).scalars().all()
-    person_id = person_ids[0] if len(person_ids) == 1 else None
+    person_id = (
+        person_ids[0]
+        if person_ids and len(set(person_ids)) == 1 and person_ids[0] is not None
+        else None
+    )
     await session.execute(
         update(FaceCluster).where(FaceCluster.id == cluster_id).values(person_id=person_id)
     )

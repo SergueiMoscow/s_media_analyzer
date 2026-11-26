@@ -144,3 +144,13 @@ async def set_catalog_file_id(
         .where(ScannedFile.id == file_id)
         .values(catalog_file_id=catalog_file_id)
     )
+
+
+async def clear_catalog_file_links(session: AsyncSession, catalog_file_id: UUID) -> int:
+    """Снимает связь с каталогом у всех scanned_files с этим catalog_file_id."""
+    result = await session.execute(
+        update(ScannedFile)
+        .where(ScannedFile.catalog_file_id == catalog_file_id)
+        .values(catalog_file_id=None)
+    )
+    return result.rowcount
