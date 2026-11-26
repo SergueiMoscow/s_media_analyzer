@@ -5,7 +5,11 @@ from fastapi import APIRouter, Depends, Query
 
 from api.deps import get_scanned_file_or_404, get_session, require_api_key
 from repositories.analysis import get_analysis_rows, rescan_file
-from repositories.scanned_files import list_files, set_catalog_file_id
+from repositories.scanned_files import (
+    clear_catalog_file_links,
+    list_files,
+    set_catalog_file_id,
+)
 from schemas.common import Page
 from schemas.files import (
     CatalogLinksRequest,
@@ -62,3 +66,10 @@ async def catalog_links(body: CatalogLinksRequest, session=Depends(get_session))
             linked += 1
     await session.commit()
     return CatalogLinksResult(linked=linked)
+
+
+@router.delete('/catalog-files/{catalog_file_id}/link')
+async def catalog_file_unlink(catalog_file_id: UUID, session=Depends(get_session)):
+    unlinked = await clear_catalog_file_links(session, catalog_file_id)
+    await session.commit()
+    return {'unlinked': unlinked}

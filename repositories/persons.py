@@ -1,9 +1,10 @@
 """Справочник людей: person_refs, имена (алиасы), эталонные эмбеддинги."""
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.settings import settings
 from db.models import Face, PersonName, PersonRef, PersonRefEmbedding, ScannedFile
 
 
@@ -35,17 +36,19 @@ async def get_names_map(session: AsyncSession, person_ids: set[UUID]) -> dict[UU
 
 
 async def add_person_name(session: AsyncSession, person_id: UUID, name: str) -> bool:
-    """Добавляет имя-алиас; возвращает True, если добавлено (False — уже есть)."""
-    existing = await session.execute(
-        select(PersonName.id).where(
-            PersonName.person_id == person_id, PersonName.name == name
-        )
+    """Добавляет имя-алиас; возвращает True, если добавлено (False — уже есть).
+
+    ``INSERT ... ON CONFLICT DO NOTHING``: параллельные запросы одного имени не
+    падают на уникальном ключе, а тихо проигрывают гонку.
+    """
+    result = await session.execute(
+        text(
+            f'INSERT INTO {settings.ANALYSIS_SCHEMA}.person_names (person_id, name) '
+            f'VALUES (:pid, :name) ON CONFLICT (person_id, name) DO NOTHING'
+        ),
+        {'pid': person_id, 'name': name},
     )
-    if existing.scalar() is not None:
-        return False
-    session.add(PersonName(person_id=person_id, name=name))
-    await session.flush()
-    return True
+    return result.rowcount > 0
 
 
 async def remove_person_name(session: AsyncSession, person_id: UUID, name: str) -> int:
@@ -56,12 +59,19 @@ async def remove_person_name(session: AsyncSession, person_id: UUID, name: str) 
 
 
 async def upsert_person_ref(session: AsyncSession, person_id: UUID) -> bool:
-    """Создаёт person_ref, если нет; возвращает True, если создан."""
-    if await session.get(PersonRef, person_id) is not None:
-        return False
-    session.add(PersonRef(person_id=person_id))
-    await session.flush()
-    return True
+    """Создаёт person_ref, если нет; возвращает True, если создан.
+
+    ``INSERT ... ON CONFLICT DO NOTHING``: параллельные запросы нового человека
+    не падают на уникальном ключе.
+    """
+    result = await session.execute(
+        text(
+            f'INSERT INTO {settings.ANALYSIS_SCHEMA}.person_refs (person_id) '
+            f'VALUES (:pid) ON CONFLICT (person_id) DO NOTHING'
+        ),
+        {'pid': person_id},
+    )
+    return result.rowcount > 0
 
 
 async def upsert_person_name(session: AsyncSession, person_id: UUID, name: str) -> bool:
