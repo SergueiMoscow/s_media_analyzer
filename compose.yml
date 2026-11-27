@@ -5,7 +5,7 @@
 # машине и ходит в общую БД через localhost:5432.
 services:
   analyzer-api:
-    image: ghcr.io/sergueimoscow/s_media_analyzer:latest
+    image: ghcr.io/sergueimoscow/s_media_analyzer:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -17,7 +17,7 @@ services:
     restart: always
 
   analyzer-worker:
-    image: ghcr.io/sergueimoscow/s_media_analyzer:latest
+    image: ghcr.io/sergueimoscow/s_media_analyzer:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
