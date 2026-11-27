@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.settings import settings
 from db.models import Face, FaceCluster, ScannedFile
+from repositories import persons
 from services.faces_service import l2_normalize
 
 
@@ -246,7 +247,7 @@ async def set_cluster_ignored(session: AsyncSession, cluster_id: int, ignored: b
 async def assign_cluster(
     session: AsyncSession, cluster_id: int, person_id: UUID, reference_embedding: list[float]
 ) -> int:
-    """Назначает кластеру человека; возвращает число обновлённых лиц."""
+    """Назначает (или переназначает) кластеру человека; возвращает число обновлённых лиц."""
     await session.execute(
         update(FaceCluster).where(FaceCluster.id == cluster_id).values(person_id=person_id)
     )
@@ -256,15 +257,11 @@ async def assign_cluster(
         .where(Face.status != 'rejected')
         .values(person_id=person_id)
     )
-    # центроид кластера как эталон
+    # эталоны лиц кластера (source_face_id) переходят на нового человека
+    await persons.reassign_cluster_face_ref_embeddings(session, cluster_id, person_id)
+    # эталон кластера: один на cluster_id, пересоздаётся для нового человека
     centroid = await get_cluster_centroid(session, cluster_id)
-    await session.execute(
-        text(
-            f'INSERT INTO {settings.ANALYSIS_SCHEMA}.person_ref_embeddings '
-            f'(person_id, embedding) VALUES (:pid, CAST(:emb AS vector))'
-        ),
-        {'pid': person_id, 'emb': _vector_literal(centroid)},
-    )
+    await persons.set_cluster_ref_embedding(session, person_id, cluster_id, centroid)
     return result.rowcount
 
 

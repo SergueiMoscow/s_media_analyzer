@@ -27,7 +27,7 @@ async def test_stats_processing_field(client, scan_dirs):
 
     async with AsyncSession() as session:
         await scan_folder(session, storage_id)
-        tasks = await claim_tasks(session, 'faces', 10, settings.LOCK_TIMEOUT_SEC)
+        tasks = await claim_tasks(session, 'faces', 1, settings.LOCK_TIMEOUT_SEC)
         assert len(tasks) == 1
         file_id = tasks[0].file_id
         scanned = await get_by_id(session, file_id)
@@ -58,8 +58,8 @@ async def test_queue_filters_and_total(client, scan_dirs):
 
     async with AsyncSession() as session:
         await scan_folder(session, storage_id)
-        await claim_tasks(session, 'faces', 10, settings.LOCK_TIMEOUT_SEC)
-        geo = await claim_tasks(session, 'geo', 10, settings.LOCK_TIMEOUT_SEC)
+        await claim_tasks(session, 'faces', 1, settings.LOCK_TIMEOUT_SEC)
+        geo = await claim_tasks(session, 'geo', 1, settings.LOCK_TIMEOUT_SEC)
         await complete_task(session, geo[0].id, 'done')
 
     # без фильтров — все 6 задач (3 файла × faces/geo)

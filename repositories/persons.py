@@ -1,7 +1,7 @@
 """Справочник людей: person_refs, имена (алиасы), эталонные эмбеддинги."""
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.settings import settings
@@ -85,8 +85,75 @@ async def add_person_embedding(session: AsyncSession, person_id: UUID, embedding
 
 
 async def clear_person_embeddings(session: AsyncSession, person_id: UUID) -> None:
+    """Удаляет только эталоны без источника (из синхронизации).
+
+    Локальные эталоны от лиц и кластеров (``source_face_id``/``source_cluster_id``
+    не NULL) синхронизация не стирает.
+    """
     await session.execute(
-        delete(PersonRefEmbedding).where(PersonRefEmbedding.person_id == person_id)
+        delete(PersonRefEmbedding).where(
+            PersonRefEmbedding.person_id == person_id,
+            PersonRefEmbedding.source_cluster_id.is_(None),
+            PersonRefEmbedding.source_face_id.is_(None),
+        )
+    )
+
+
+async def set_face_ref_embedding(
+    session: AsyncSession, person_id: UUID, face_id: int, embedding
+) -> None:
+    """Эталон лица: не больше одной строки на ``face_id`` (старая удаляется)."""
+    await session.execute(
+        delete(PersonRefEmbedding).where(PersonRefEmbedding.source_face_id == face_id)
+    )
+    session.add(
+        PersonRefEmbedding(
+            person_id=person_id,
+            embedding=[float(x) for x in embedding],
+            source_face_id=face_id,
+        )
+    )
+    await session.flush()
+
+
+async def remove_face_ref_embedding(session: AsyncSession, face_id: int) -> None:
+    """Удаляет эталон, созданный от лица (если есть)."""
+    await session.execute(
+        delete(PersonRefEmbedding).where(PersonRefEmbedding.source_face_id == face_id)
+    )
+
+
+async def set_cluster_ref_embedding(
+    session: AsyncSession, person_id: UUID, cluster_id: int, embedding
+) -> None:
+    """Эталон кластера: не больше одной строки на ``cluster_id`` (у любого человека)."""
+    await session.execute(
+        delete(PersonRefEmbedding).where(PersonRefEmbedding.source_cluster_id == cluster_id)
+    )
+    session.add(
+        PersonRefEmbedding(
+            person_id=person_id,
+            embedding=[float(x) for x in embedding],
+            source_cluster_id=cluster_id,
+        )
+    )
+    await session.flush()
+
+
+async def reassign_cluster_face_ref_embeddings(
+    session: AsyncSession, cluster_id: int, person_id: UUID
+) -> None:
+    """Переносит эталоны лиц кластера (``source_face_id``) на нового человека."""
+    await session.execute(
+        update(PersonRefEmbedding)
+        .where(
+            PersonRefEmbedding.source_face_id.in_(
+                select(Face.id).where(
+                    Face.cluster_id == cluster_id, Face.status != 'rejected'
+                )
+            )
+        )
+        .values(person_id=person_id)
     )
 
 

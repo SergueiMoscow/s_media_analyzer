@@ -75,12 +75,9 @@ async def assign_cluster_service(
     cluster = await faces_repo.get_cluster(session, cluster_id)
     if cluster is None:
         raise NotFound(error_code='not_found', error_message='Cluster not found')
-    if cluster.person_id is not None and cluster.person_id != person_id:
-        raise Conflict(
-            error_code='conflict', error_message='Cluster already assigned to another person'
-        )
 
     # person_ref должен существовать до вставки эталонного эмбеддинга (FK).
+    # assign переназначает кластер: другой person_id больше не даёт 409.
     await upsert_person_name(session, person_id, name)
     faces_updated = await faces_repo.assign_cluster(session, cluster_id, person_id, [])
 

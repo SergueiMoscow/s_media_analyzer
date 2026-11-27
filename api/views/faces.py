@@ -14,7 +14,12 @@ from api.deps import (
 from common.exceptions import NotFound
 from common.settings import settings
 from repositories.faces import get_face_by_id, get_faces_for_file, reconcile_cluster_person
-from repositories.persons import upsert_person_name
+from repositories.persons import (
+    remove_face_ref_embedding,
+    set_face_ref_embedding,
+    upsert_person_name,
+    upsert_person_ref,
+)
 from repositories.scanned_files import full_path
 from schemas.faces import FaceOut, FaceUpdate, FaceUpdateResult
 from schemas.files import PromoteItem
@@ -56,14 +61,30 @@ async def patch_face(face_id: int, body: FaceUpdate, session=Depends(get_session
     if face is None:
         raise NotFound(error_code='not_found', error_message='Face not found')
 
+    status_explicit = body.status is not None
+
     if body.unassign:
         face.person_id = None
+        # без явного статуса снятие имени с confirmed-лица возвращает его в auto
+        if not status_explicit and face.status == 'confirmed':
+            face.status = 'auto'
+        await remove_face_ref_embedding(session, face.id)
     elif body.person_id is not None:
+        # person_ref должен существовать до вставки эталона (FK), даже без name
         if body.name is not None:
             await upsert_person_name(session, body.person_id, body.name)
+        else:
+            await upsert_person_ref(session, body.person_id)
         face.person_id = body.person_id
-    if body.status is not None:
+        # ручное имя лица по умолчанию делает его confirmed (переживает пересканирование)
+        if not status_explicit:
+            face.status = 'confirmed'
+        await set_face_ref_embedding(session, body.person_id, face.id, face.embedding)
+
+    if status_explicit:
         face.status = body.status
+        if body.status == 'rejected':
+            await remove_face_ref_embedding(session, face.id)
 
     # autoflush=False: синхронизируем изменения с БД до того, как сверка кластера
     # начнёт читать person_id/status лиц.
