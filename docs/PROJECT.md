@@ -106,7 +106,7 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 | `faces` | лица | `id`; `file_id`→scanned_files; `bbox_x/y/w/h` real (0..1); `embedding` vector(512); `det_score`; `model_name`; `analyzer_version`; `cluster_id`; `person_id` uuid; `match_score`; `status` (auto/confirmed/rejected); `crop_path` (относительно FACES_DIR) |
 | `person_refs` | кэш глобальных людей (из s_media_api) | `person_id` uuid PK; `synced_at` |
 | `person_names` | **имена (алиасы) человека** | `id`; `person_id`→person_refs (CASCADE); `name`; `UNIQUE(person_id,name)` |
-| `person_ref_embeddings` | эталонные эмбеддинги людей | `id`; `person_id`; `embedding` vector(512) |
+| `person_ref_embeddings` | эталонные эмбеддинги людей | `id`; `person_id`→person_refs (CASCADE); `embedding` vector(512); `source_cluster_id`→face_clusters (SET NULL); `source_face_id`→faces (CASCADE); оба `NULL` — эталон из `PUT /persons/sync`; частичные UNIQUE по `source_cluster_id`/`source_face_id` (у лица/кластера не больше одного эталона) |
 | `media_geo` | геоданные (одна на файл) | `file_id` PK→scanned_files; `lat`; `lon`; `alt`; `taken_at`; `source` (exif/video/manual) |
 
 Индексы: b-tree (`ix_*`) + HNSW (`ix_faces_embedding`, `ix_person_ref_emb`,
@@ -115,6 +115,9 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 Миграции: `version_table=alembic_version_analysis`, `version_table_schema=analysis`,
 таблицы создаются в `analysis` через `schema_translate_map`. Первая миграция делает
 `CREATE EXTENSION IF NOT EXISTS vector` (через отдельное autocommit-подключение).
+Ревизии: `0001_analysis` (таблицы), `0002_face_cluster_rejections`,
+`0003_person_ref_embedding_source` (колонки `source_cluster_id`/`source_face_id`
+и частичные уникальные индексы в `person_ref_embeddings`).
 
 ---
 
@@ -152,11 +155,18 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
    `crop_path` — `{id//1000:06d}/{id}.jpg`; при сбое файл удаляется, транзакция
    откатывается.
 
-5. **Кластеризация/имена** (`services/clustering.py`, `api/views/persons.py`):
-   `assign` назначает кластеру `person_id`, создаёт `person_refs` + `person_names`,
-   кладёт центроид в эталоны; `merge` пересчитывает центроид/size и переносит лица;
-   `ignore` — пометка «неинтересный». Одному человеку — несколько имён
-   (`POST/DELETE /people/{id}/names`).
+5. **Кластеризация/имена** (`services/clustering.py`, `api/views/persons.py`,
+   `api/views/faces.py`):
+   - `POST /clusters/{id}/assign` назначает **и переназначает** кластер (другой
+     `person_id` не даёт 409): лица (кроме `rejected`) получают новый `person_id`,
+     эталоны лиц кластера (`source_face_id`) переходят на нового человека, эталон
+     кластера (`source_cluster_id`) пересоздаётся (один на кластер). Старый человек
+     не удаляется.
+   - `PATCH /faces/{id}` с `person_id` ставит лицу статус `confirmed` (если статус
+     не передан явно) и создаёт эталон лица (`source_face_id`); `unassign` возвращает
+     `auto` (с подтверждённого) и удаляет эталон; `status=rejected` удаляет эталон.
+   - `merge` пересчитывает центроид/size и переносит лица; `ignore` — пометка
+     «неинтересный». Одному человеку — несколько имён (`POST/DELETE /people/{id}/names`).
 
 6. **Сверка с каталогом** (`services/reconcile.py`): для файлов без
    `catalog_file_id` строит полный путь как сервис (`os.path.join(storage.path,
@@ -184,12 +194,12 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 | `DELETE /catalog-files/{catalog_file_id}/link` | снять связь с каталогом у всех `scanned_files` с этим `catalog_file_id` (идемпотентно; ответ `{"unlinked": N}`) |
 | `GET /catalog-files/{catalog_file_id}/faces` и `/geo` | данные по уже связанному файлу (404 если нет связи) |
 | `GET /faces/{id}` | лицо → `FaceOut` (404 если нет) |
-| `PATCH /faces/{id}` | подтвердить/отклонить/назначить/снять (при назначении `person_id` + `name` создаёт имя); `promote` → `FaceUpdateResult`. После изменения синхронизирует `person_id` кластера: кластер назван, только если **все** его не-`rejected` лица имеют один и тот же не-null `person_id` |
+| `PATCH /faces/{id}` | подтвердить/отклонить/назначить/снять (при назначении `person_id` + `name` создаёт имя; без `name` всё равно создаёт `person_ref`); назначение по умолчанию ставит `confirmed` и создаёт эталон лица; `promote` → `FaceUpdateResult`. После изменения синхронизирует `person_id` кластера: кластер назван, только если **все** его не-`rejected` лица имеют один и тот же не-null `person_id` |
 | `GET /faces/{id}/thumbnail` | вырезка (`size`, кэш-заголовки; при отсутствии файла — on-the-fly) |
 | `GET /clusters` | фильтры `unassigned`, `ignored`, `min_size`, сортировка по size desc → `Page[ClusterOut]` |
 | `GET /clusters/{id}/faces` | лица кластера |
 | `GET /clusters/{id}/promotable-files` | файлы кластера без `catalog_file_id` → `list[PromoteItem]` |
-| `POST /clusters/{id}/assign` | назвать кластер (`person_id`, `name`, `promote`) → `ClusterAssignResult` |
+| `POST /clusters/{id}/assign` | назвать/переименовать кластер (`person_id`, `name`, `promote`) → `ClusterAssignResult` (переназначает, 409 нет) |
 | `POST /clusters/{id}/merge` | слить в другой кластер |
 | `POST/DELETE /clusters/{id}/ignore` | пометить/снять «неинтересный» |
 | `GET /people/{id}` / `POST /people/{id}/names` / `DELETE /people/{id}/names/{name}` | человек и его имена |

@@ -12,6 +12,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -190,15 +191,41 @@ class PersonName(Base):
 
 
 class PersonRefEmbedding(Base):
-    """Эталонные эмбеддинги людей из глобального справочника."""
+    """Эталонные эмбеддинги людей (из синхронизации, от лица или от кластера).
+
+    Источник строки: ``source_face_id`` (эталон одного лица) либо
+    ``source_cluster_id`` (эталон кластера). Обе колонки NULL — эталон пришёл из
+    ``PUT /persons/sync`` (глобальный справочник). У лица и у кластера — не больше
+    одного эталона (частичные уникальные индексы).
+    """
 
     __tablename__ = 'person_ref_embeddings'
+    __table_args__ = (
+        Index(
+            'uq_person_ref_embeddings_source_face',
+            'source_face_id',
+            unique=True,
+            postgresql_where=text('source_face_id IS NOT NULL'),
+        ),
+        Index(
+            'uq_person_ref_embeddings_source_cluster',
+            'source_cluster_id',
+            unique=True,
+            postgresql_where=text('source_cluster_id IS NOT NULL'),
+        ),
+    )
 
     id = Column(BigInteger, primary_key=True)
     person_id = Column(
         GUID, ForeignKey('person_refs.person_id', ondelete='CASCADE'), nullable=False
     )
     embedding = Column(Vector(EMBEDDING_DIM), nullable=False)
+    source_cluster_id = Column(
+        BigInteger, ForeignKey('face_clusters.id', ondelete='SET NULL'), nullable=True
+    )
+    source_face_id = Column(
+        BigInteger, ForeignKey('faces.id', ondelete='CASCADE'), nullable=True
+    )
 
 
 class FaceClusterRejection(Base):

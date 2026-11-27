@@ -25,3 +25,20 @@ def test_migrations_create_schema_and_tables():
         tables = set(inspector.get_table_names(schema=settings.ANALYSIS_SCHEMA))
         assert ANALYSIS_TABLES <= tables
         assert 'alembic_version_analysis' in tables
+
+
+def test_migration_downgrade_upgrade(apply_migrations):
+    """Каждая миграция обратима: head -> downgrade -1 -> upgrade head."""
+    command, cfg = apply_migrations
+    command.downgrade(cfg, '-1')
+    command.upgrade(cfg, 'head')
+
+    with Session() as session:
+        inspector = inspect(session.bind)
+        columns = {
+            col['name']
+            for col in inspector.get_columns(
+                'person_ref_embeddings', schema=settings.ANALYSIS_SCHEMA
+            )
+        }
+        assert {'source_cluster_id', 'source_face_id'} <= columns
