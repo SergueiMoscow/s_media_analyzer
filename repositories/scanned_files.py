@@ -82,6 +82,7 @@ async def list_files(
     *,
     storage_id: UUID | None = None,
     folder_path: str | None = None,
+    filename: str | None = None,
     status: str | None = None,
     has_faces: bool | None = None,
     limit: int = 100,
@@ -92,6 +93,8 @@ async def list_files(
         stmt = stmt.where(ScannedFile.storage_id == storage_id)
     if folder_path is not None:
         stmt = stmt.where(ScannedFile.folder_path == folder_path)
+    if filename is not None:
+        stmt = stmt.where(ScannedFile.filename == filename)
     if status is not None:
         stmt = stmt.where(ScannedFile.status == status)
     if has_faces is not None:

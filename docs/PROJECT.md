@@ -185,7 +185,7 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 | `GET /health` | `{status, db, model, scan_roots, faces_dir}`; 503 при недоступной БД |
 | `POST /admin/scan` | обход папки (`ScanRequest` → `ScanResult`), 202 |
 | `POST /admin/reconcile-catalog` | сверка с каталогом (`{linked}`) |
-| `GET /scanned-files` | список (фильтры `storage_id`, `folder_path`, `status`, `has_faces`, `limit/offset`) → `Page[ScannedFileOut]` |
+| `GET /scanned-files` | список (фильтры `storage_id`, `folder_path`, `filename`, `status`, `has_faces`, `limit/offset`) → `Page[ScannedFileOut]` |
 | `GET /scanned-files/{id}/faces` | лица файла (`include_rejected`) |
 | `GET /scanned-files/{id}/geo` | геоданные файла |
 | `GET /scanned-files/{id}/analysis` | статусы обработки |
