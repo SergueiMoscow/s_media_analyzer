@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.settings import settings
 from db.models import Face, PersonName, PersonRef, PersonRefEmbedding, ScannedFile
+from repositories.scope import Scope, face_in_scope_condition
 
 
 async def get_names(session: AsyncSession, person_id: UUID) -> list[str]:
@@ -176,6 +177,7 @@ async def list_people(
     limit: int = 100,
     offset: int = 0,
     search: str | None = None,
+    scope: Scope = None,
 ) -> tuple[list[dict], int]:
     """Список людей (person_id -> имена) с пагинацией и поиском по имени.
 
@@ -192,6 +194,14 @@ async def list_people(
     )
 
     conditions = []
+    if scope is not None:
+        conditions.append(
+            select(Face.id)
+            .where(Face.person_id == PersonRef.person_id)
+            .where(Face.status != 'rejected')
+            .where(face_in_scope_condition(scope))
+            .exists()
+        )
     if search:
         conditions.append(
             select(PersonName.id)
@@ -234,9 +244,13 @@ async def list_people_summaries(
     limit: int = 100,
     offset: int = 0,
     search: str | None = None,
+    scope: Scope = None,
 ) -> tuple[list[dict], int]:
-    """Сводка по людям: имена + агрегаты лиц (face_count, sample, счётчики файлов)."""
-    people, total = await list_people(session, limit, offset, search)
+    """Сводка по людям: имена + агрегаты лиц (face_count, sample, счётчики файлов).
+
+    С `scope` — только люди с лицами области, агрегаты по области.
+    """
+    people, total = await list_people(session, limit, offset, search, scope)
     person_ids = [p['person_id'] for p in people]
     if not person_ids:
         return [], total
@@ -256,6 +270,8 @@ async def list_people_summaries(
         .where(Face.status != 'rejected')
         .group_by(Face.person_id)
     )
+    if scope is not None:
+        agg_stmt = agg_stmt.where(ScannedFile.storage_id.in_(scope))
     agg_rows = (await session.execute(agg_stmt)).all()
     counts = {row.person_id: row for row in agg_rows}
 
@@ -264,12 +280,10 @@ async def list_people_summaries(
         partition_by=Face.person_id,
         order_by=(Face.det_score.desc(), Face.id),
     ).label('rn')
-    sample_subq = (
-        select(Face.person_id, Face.id, rn)
-        .where(Face.person_id.in_(person_ids))
-        .where(Face.status != 'rejected')
-        .subquery()
-    )
+    sample_where = [Face.person_id.in_(person_ids), Face.status != 'rejected']
+    if scope is not None:
+        sample_where.append(face_in_scope_condition(scope))
+    sample_subq = select(Face.person_id, Face.id, rn).where(*sample_where).subquery()
     sample_stmt = (
         select(sample_subq.c.person_id, sample_subq.c.id)
         .where(sample_subq.c.rn <= SAMPLE_FACES)
@@ -297,7 +311,11 @@ async def list_people_summaries(
 
 
 async def get_person_catalog_file_ids(
-    session: AsyncSession, person_id: UUID, limit: int = 100, cursor: int | None = None
+    session: AsyncSession,
+    person_id: UUID,
+    limit: int = 100,
+    cursor: int | None = None,
+    scope: Scope = None,
 ) -> tuple[list[UUID], int | None]:
     """catalog_file_id файлов с этим человеком (без rejected), курсорная пагинация."""
     from db.models import Face, ScannedFile
@@ -313,6 +331,8 @@ async def get_person_catalog_file_ids(
     )
     if cursor is not None:
         stmt = stmt.where(Face.id > cursor)
+    if scope is not None:
+        stmt = stmt.where(ScannedFile.storage_id.in_(scope))
 
     result = await session.execute(stmt)
     rows = list(result.all())

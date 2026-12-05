@@ -160,8 +160,11 @@ async def search_geo(
     max_lon: float | None = None,
     catalog_only: bool = True,
     limit: int = 100,
+    storage_ids: list | None = None,
 ) -> list[MediaGeo]:
     stmt = select(MediaGeo).join(ScannedFile, ScannedFile.id == MediaGeo.file_id)
+    if storage_ids is not None:
+        stmt = stmt.where(ScannedFile.storage_id.in_(storage_ids))
     if min_lat is not None:
         stmt = stmt.where(MediaGeo.lat >= min_lat)
     if max_lat is not None:

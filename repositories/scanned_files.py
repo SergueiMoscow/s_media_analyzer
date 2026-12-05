@@ -87,8 +87,11 @@ async def list_files(
     has_faces: bool | None = None,
     limit: int = 100,
     offset: int = 0,
+    storage_ids: list[UUID] | None = None,
 ) -> tuple[list[ScannedFile], int]:
     stmt = select(ScannedFile)
+    if storage_ids is not None:
+        stmt = stmt.where(ScannedFile.storage_id.in_(storage_ids))
     if storage_id is not None:
         stmt = stmt.where(ScannedFile.storage_id == storage_id)
     if folder_path is not None:

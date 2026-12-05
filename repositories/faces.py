@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.settings import settings
 from db.models import Face, FaceCluster, ScannedFile
 from repositories import persons
+from repositories.scope import Scope, face_in_scope_condition
 from services.faces_service import l2_normalize
 
 
@@ -161,8 +162,22 @@ async def list_clusters(
     min_size: int | None = None,
     limit: int = 100,
     offset: int = 0,
+    scope: Scope = None,
 ) -> tuple[list[FaceCluster], int]:
-    stmt = select(FaceCluster)
+    """Кластеры с фильтрами. С `scope` — только кластеры с лицами области; `min_size` и
+    сортировка — по числу лиц области."""
+    if scope is not None:
+        scoped = (
+            select(Face.cluster_id.label('cid'), func.count().label('scoped_size'))
+            .where(Face.cluster_id.is_not(None), face_in_scope_condition(scope))
+            .group_by(Face.cluster_id)
+            .subquery()
+        )
+        stmt = select(FaceCluster).join(scoped, scoped.c.cid == FaceCluster.id)
+        size_column = scoped.c.scoped_size
+    else:
+        stmt = select(FaceCluster)
+        size_column = FaceCluster.size
     if unassigned is True:
         stmt = stmt.where(FaceCluster.person_id.is_(None))
     elif unassigned is False:
@@ -170,19 +185,37 @@ async def list_clusters(
     if ignored is not None:
         stmt = stmt.where(FaceCluster.ignored == ignored)
     if min_size is not None:
-        stmt = stmt.where(FaceCluster.size >= min_size)
+        stmt = stmt.where(size_column >= min_size)
 
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     result = await session.execute(
-        stmt.order_by(FaceCluster.size.desc()).limit(limit).offset(offset)
+        stmt.order_by(size_column.desc(), FaceCluster.id).limit(limit).offset(offset)
     )
     return list(result.scalars().all()), total
 
 
+async def get_cluster_scoped_size(session: AsyncSession, cluster_id: int, scope: list) -> int:
+    """Число лиц кластера в области."""
+    return int(
+        await session.scalar(
+            select(func.count())
+            .select_from(Face)
+            .where(Face.cluster_id == cluster_id, face_in_scope_condition(scope))
+        )
+        or 0
+    )
+
+
 async def get_cluster_faces(
-    session: AsyncSession, cluster_id: int, limit: int = 100, offset: int = 0
+    session: AsyncSession,
+    cluster_id: int,
+    limit: int = 100,
+    offset: int = 0,
+    scope: Scope = None,
 ) -> tuple[list[Face], int]:
     stmt = select(Face).where(Face.cluster_id == cluster_id)
+    if scope is not None:
+        stmt = stmt.where(face_in_scope_condition(scope))
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     result = await session.execute(
         stmt.order_by(Face.det_score.desc(), Face.id).limit(limit).offset(offset)
@@ -191,9 +224,15 @@ async def get_cluster_faces(
 
 
 async def get_person_faces(
-    session: AsyncSession, person_id: UUID, limit: int = 100, offset: int = 0
+    session: AsyncSession,
+    person_id: UUID,
+    limit: int = 100,
+    offset: int = 0,
+    scope: Scope = None,
 ) -> tuple[list[Face], int]:
     stmt = select(Face).where(Face.person_id == person_id, Face.status != 'rejected')
+    if scope is not None:
+        stmt = stmt.where(face_in_scope_condition(scope))
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     result = await session.execute(
         stmt.order_by(Face.det_score.desc(), Face.id).limit(limit).offset(offset)
@@ -201,29 +240,28 @@ async def get_person_faces(
     return list(result.scalars().all()), total
 
 
-async def get_sample_face_ids(session: AsyncSession, cluster_id: int, limit: int = 6) -> list[int]:
-    result = await session.execute(
-        select(Face.id)
-        .where(Face.cluster_id == cluster_id, Face.status != 'rejected')
-        .order_by(Face.det_score.desc())
-        .limit(limit)
-    )
+async def get_sample_face_ids(
+    session: AsyncSession, cluster_id: int, limit: int = 6, scope: Scope = None
+) -> list[int]:
+    stmt = select(Face.id).where(Face.cluster_id == cluster_id, Face.status != 'rejected')
+    if scope is not None:
+        stmt = stmt.where(face_in_scope_condition(scope))
+    result = await session.execute(stmt.order_by(Face.det_score.desc()).limit(limit))
     return list(result.scalars().all())
 
 
 async def get_cluster_file_counts(
-    session: AsyncSession, cluster_id: int
+    session: AsyncSession, cluster_id: int, scope: Scope = None
 ) -> tuple[int, int]:
     """Число (catalog_count, total_count) различных файлов кластера.
 
     ``catalog_count`` — сколько файлов уже связано с каталогом
     (``catalog_file_id IS NOT NULL``), ``total_count`` — всего различных файлов.
     """
-    file_ids = (
-        await session.execute(
-            select(Face.file_id).where(Face.cluster_id == cluster_id).distinct()
-        )
-    ).scalars().all()
+    stmt = select(Face.file_id).where(Face.cluster_id == cluster_id)
+    if scope is not None:
+        stmt = stmt.where(face_in_scope_condition(scope))
+    file_ids = (await session.execute(stmt.distinct())).scalars().all()
     if not file_ids:
         return 0, 0
     catalog_count = (
@@ -358,6 +396,7 @@ async def get_person_candidates(
     person_id: UUID,
     limit: int = 20,
     min_similarity: float | None = None,
+    scope: Scope = None,
 ) -> tuple[list[dict], int]:
     """Кластеры, похожие на человека (косинусно близкие к любому эталону).
 
@@ -388,15 +427,24 @@ async def get_person_candidates(
     )
     rows = (await session.execute(stmt, {'pid': person_id, 'min_sim': min_similarity})).all()
 
-    total = len(rows)
+    if scope is not None:
+        visible = []
+        for row in rows:
+            size = await get_cluster_scoped_size(session, int(row.cluster_id), scope)
+            if size:
+                visible.append((row, size))
+    else:
+        visible = [(row, int(row.size)) for row in rows]
+
+    total = len(visible)
     items = []
-    for row in rows[:limit]:
+    for row, size in visible[:limit]:
         cluster_id = int(row.cluster_id)
         items.append(
             {
                 'cluster_id': cluster_id,
-                'size': int(row.size),
-                'sample_face_ids': await get_sample_face_ids(session, cluster_id),
+                'size': size,
+                'sample_face_ids': await get_sample_face_ids(session, cluster_id, scope=scope),
                 'similarity': float(row.similarity),
             }
         )

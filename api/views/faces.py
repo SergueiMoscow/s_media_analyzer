@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 
 from api.deps import (
-    get_scanned_by_catalog_or_404,
+    get_scanned_by_catalog_in_scope_or_404,
     get_scanned_file_or_404,
+    get_scanned_in_scope_or_404,
+    get_scope,
     get_session,
     require_api_key,
 )
@@ -21,6 +23,7 @@ from repositories.persons import (
     upsert_person_ref,
 )
 from repositories.scanned_files import full_path
+from repositories.scope import Scope, face_in_scope
 from schemas.faces import FaceOut, FaceUpdate, FaceUpdateResult
 from schemas.files import PromoteItem
 from services.clustering import build_face_out, build_faces_out
@@ -31,34 +34,47 @@ router = APIRouter(dependencies=[Depends(require_api_key)])
 
 @router.get('/scanned-files/{file_id}/faces', response_model=list[FaceOut])
 async def scanned_file_faces(
-    file_id: int, include_rejected: bool = False, session=Depends(get_session)
+    file_id: int,
+    include_rejected: bool = False,
+    session=Depends(get_session),
+    scope: Scope = Depends(get_scope),
 ):
-    await get_scanned_file_or_404(session, file_id)
+    await get_scanned_in_scope_or_404(session, file_id, scope)
     faces = await get_faces_for_file(session, file_id, include_rejected=include_rejected)
     return await build_faces_out(session, faces)
 
 
 @router.get('/catalog-files/{catalog_file_id}/faces', response_model=list[FaceOut])
 async def catalog_file_faces(
-    catalog_file_id: UUID, include_rejected: bool = False, session=Depends(get_session)
+    catalog_file_id: UUID,
+    include_rejected: bool = False,
+    session=Depends(get_session),
+    scope: Scope = Depends(get_scope),
 ):
-    scanned = await get_scanned_by_catalog_or_404(session, catalog_file_id)
+    scanned = await get_scanned_by_catalog_in_scope_or_404(session, catalog_file_id, scope)
     faces = await get_faces_for_file(session, scanned.id, include_rejected=include_rejected)
     return await build_faces_out(session, faces)
 
 
 @router.get('/faces/{face_id}', response_model=FaceOut)
-async def face_info(face_id: int, session=Depends(get_session)):
+async def face_info(
+    face_id: int, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
     face = await get_face_by_id(session, face_id)
-    if face is None:
+    if not await face_in_scope(session, face, scope):
         raise NotFound(error_code='not_found', error_message='Face not found')
     return await build_face_out(session, face)
 
 
 @router.patch('/faces/{face_id}', response_model=FaceUpdateResult)
-async def patch_face(face_id: int, body: FaceUpdate, session=Depends(get_session)):
+async def patch_face(
+    face_id: int,
+    body: FaceUpdate,
+    session=Depends(get_session),
+    scope: Scope = Depends(get_scope),
+):
     face = await get_face_by_id(session, face_id)
-    if face is None:
+    if not await face_in_scope(session, face, scope):
         raise NotFound(error_code='not_found', error_message='Face not found')
 
     status_explicit = body.status is not None
@@ -114,9 +130,10 @@ async def face_thumbnail(
     face_id: int,
     size: int = Query(default=160, ge=16, le=1024),
     session=Depends(get_session),
+    scope: Scope = Depends(get_scope),
 ):
     face = await get_face_by_id(session, face_id)
-    if face is None:
+    if not await face_in_scope(session, face, scope):
         raise NotFound(error_code='not_found', error_message='Face not found')
 
     scanned = await get_scanned_file_or_404(session, face.file_id)

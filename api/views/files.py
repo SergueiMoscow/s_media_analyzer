@@ -3,8 +3,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
-from api.deps import get_scanned_file_or_404, get_session, require_api_key
+from api.deps import (
+    get_scanned_file_or_404,
+    get_scanned_in_scope_or_404,
+    get_scope,
+    get_session,
+    require_api_key,
+)
 from repositories.analysis import get_analysis_rows, rescan_file
+from repositories.scope import Scope
 from repositories.scanned_files import (
     clear_catalog_file_links,
     list_files,
@@ -32,6 +39,7 @@ async def scanned_files_list(
     has_faces: bool | None = None,
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
+    scope: Scope = Depends(get_scope),
 ):
     files, total = await list_files(
         session,
@@ -42,13 +50,16 @@ async def scanned_files_list(
         has_faces=has_faces,
         limit=limit,
         offset=offset,
+        storage_ids=scope,
     )
     return Page(items=files, total=total, limit=limit, offset=offset)
 
 
 @router.get('/scanned-files/{file_id}/analysis', response_model=list[AnalysisStatusOut])
-async def scanned_file_analysis(file_id: int, session=Depends(get_session)):
-    await get_scanned_file_or_404(session, file_id)
+async def scanned_file_analysis(
+    file_id: int, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    await get_scanned_in_scope_or_404(session, file_id, scope)
     return await get_analysis_rows(session, file_id)
 
 

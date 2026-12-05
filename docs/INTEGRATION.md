@@ -149,3 +149,21 @@ FK на `files` — `ON DELETE CASCADE` (для этого роль `analyzer` �
 
 > В `docker-compose.example.yml` PostgreSQL общий с s_media_service; роль и
 > расширение создаются через `docs/db-role.sql`.
+
+## 8. Область по хранилищам (`storage_ids`, релиз shared-users)
+
+Контракт: `contracts/shared-users.md` §5.1. Чтение и изменение лиц/кластеров/людей/
+файлов/гео принимают query `storage_ids=<uuid>,<uuid>`:
+
+- параметра нет — без фильтра (прежнее поведение);
+- `storage_ids=` (пусто) — пустая область, ничего не видно;
+- невалидный uuid — 400.
+
+С областью видны только лица и файлы с `scanned_files.storage_id` из списка. Кластер или
+человек без лиц в области — 404; размеры, сэмплы и счётчики в ответах считаются по
+области. `assign` / `merge` / `ignore` меняют кластер целиком (личность лица — общий факт),
+но `files_to_promote` / `promotable-files` — только файлы области.
+
+Область всегда подставляет s_media_api (значение клиента отбрасывается). Внутренние
+(`catalog-links`, `catalog-files/{id}/link`, `persons/sync`) и админские эндпоинты
+(`admin/*`, `stats`, `queue`, `rescan`) области не принимают.

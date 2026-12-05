@@ -8,6 +8,7 @@ from db.models import Face, FaceCluster
 from repositories import faces as faces_repo
 from repositories.persons import get_names_map, upsert_person_name
 from repositories.scanned_files import get_by_id
+from repositories.scope import Scope, cluster_in_scope
 from schemas.clusters import ClusterAssignResult, ClusterOut
 from schemas.faces import FaceOut
 from schemas.files import PromoteItem
@@ -28,15 +29,23 @@ async def build_faces_out(session: AsyncSession, faces: list[Face]) -> list[Face
     return [await build_face_out(session, face, names) for face in faces]
 
 
-async def build_cluster_out(session: AsyncSession, cluster: FaceCluster) -> ClusterOut:
+async def build_cluster_out(
+    session: AsyncSession, cluster: FaceCluster, scope: Scope = None
+) -> ClusterOut:
+    """ClusterOut; с `scope` — размер, сэмплы и счётчики только по области."""
     names = await get_names_map(session, {cluster.person_id}) if cluster.person_id else {}
-    sample = await faces_repo.get_sample_face_ids(session, cluster.id)
+    sample = await faces_repo.get_sample_face_ids(session, cluster.id, scope=scope)
     catalog_count, total_count = await faces_repo.get_cluster_file_counts(
-        session, cluster.id
+        session, cluster.id, scope=scope
+    )
+    size = (
+        cluster.size
+        if scope is None
+        else await faces_repo.get_cluster_scoped_size(session, cluster.id, scope)
     )
     return ClusterOut(
         id=cluster.id,
-        size=cluster.size,
+        size=size,
         person_id=cluster.person_id,
         person_name=names.get(cluster.person_id),
         ignored=cluster.ignored,
@@ -46,9 +55,13 @@ async def build_cluster_out(session: AsyncSession, cluster: FaceCluster) -> Clus
     )
 
 
-async def promotable_files_for_cluster(session: AsyncSession, cluster_id: int) -> list[PromoteItem]:
-    """Файлы кластера без catalog_file_id (для продвижения в каталог)."""
-    cluster_faces, _ = await faces_repo.get_cluster_faces(session, cluster_id, limit=100000)
+async def promotable_files_for_cluster(
+    session: AsyncSession, cluster_id: int, scope: Scope = None
+) -> list[PromoteItem]:
+    """Файлы кластера (в области) без catalog_file_id (для продвижения в каталог)."""
+    cluster_faces, _ = await faces_repo.get_cluster_faces(
+        session, cluster_id, limit=100000, scope=scope
+    )
     file_ids = {face.file_id for face in cluster_faces}
     items = []
     for file_id in file_ids:
@@ -71,9 +84,10 @@ async def assign_cluster_service(
     person_id: UUID,
     name: str,
     promote: bool,
+    scope: Scope = None,
 ) -> ClusterAssignResult:
     cluster = await faces_repo.get_cluster(session, cluster_id)
-    if cluster is None:
+    if cluster is None or not await cluster_in_scope(session, cluster_id, scope):
         raise NotFound(error_code='not_found', error_message='Cluster not found')
 
     # person_ref должен существовать до вставки эталонного эмбеддинга (FK).
@@ -82,7 +96,7 @@ async def assign_cluster_service(
     faces_updated = await faces_repo.assign_cluster(session, cluster_id, person_id, [])
 
     files_to_promote = (
-        await promotable_files_for_cluster(session, cluster_id) if promote else []
+        await promotable_files_for_cluster(session, cluster_id, scope) if promote else []
     )
     centroid = await faces_repo.get_cluster_centroid(session, cluster_id)
     await session.commit()
@@ -96,26 +110,32 @@ async def assign_cluster_service(
 
 
 async def merge_clusters_service(
-    session: AsyncSession, source_id: int, target_id: int
+    session: AsyncSession, source_id: int, target_id: int, scope: Scope = None
 ) -> ClusterOut:
     if source_id == target_id:
         raise Conflict(error_code='conflict', error_message='Cannot merge cluster into itself')
-    if await faces_repo.get_cluster(session, source_id) is None:
+    if await faces_repo.get_cluster(session, source_id) is None or not await cluster_in_scope(
+        session, source_id, scope
+    ):
         raise NotFound(error_code='not_found', error_message='Cluster not found')
-    if await faces_repo.get_cluster(session, target_id) is None:
+    if await faces_repo.get_cluster(session, target_id) is None or not await cluster_in_scope(
+        session, target_id, scope
+    ):
         raise NotFound(error_code='not_found', error_message='Target cluster not found')
 
     await faces_repo.merge_clusters(session, source_id, target_id)
     await session.commit()
     target = await faces_repo.get_cluster(session, target_id)
-    return await build_cluster_out(session, target)
+    return await build_cluster_out(session, target, scope)
 
 
-async def set_ignored_service(session: AsyncSession, cluster_id: int, ignored: bool) -> ClusterOut:
+async def set_ignored_service(
+    session: AsyncSession, cluster_id: int, ignored: bool, scope: Scope = None
+) -> ClusterOut:
     cluster = await faces_repo.get_cluster(session, cluster_id)
-    if cluster is None:
+    if cluster is None or not await cluster_in_scope(session, cluster_id, scope):
         raise NotFound(error_code='not_found', error_message='Cluster not found')
     await faces_repo.set_cluster_ignored(session, cluster_id, ignored)
     await session.commit()
     await session.refresh(cluster)
-    return await build_cluster_out(session, cluster)
+    return await build_cluster_out(session, cluster, scope)
