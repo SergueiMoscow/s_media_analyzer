@@ -12,6 +12,8 @@ from api.deps import (
     require_api_key,
 )
 from common.exceptions import BadRequest, NotFound
+from repositories.annotations import get_file_annotations
+from repositories.persons import get_names_map
 from repositories.places import (
     clear_manual_geo,
     files_by_paths,
@@ -26,6 +28,7 @@ from repositories.places import (
     set_manual_places,
 )
 from repositories.scope import Scope
+from schemas.annotations import AnnotationsOut, FaceRefOut, FileAnnotationsOut
 from schemas.common import Page
 from schemas.places import (
     FilePlaceOut,
@@ -223,3 +226,43 @@ async def scanned_files_set_geo(
         await set_manual_geo(session, file_ids, body.lat, body.lon)
     await session.commit()
     return UpdatedOut(updated=len(file_ids), skipped=skipped)
+
+
+@router.post('/scanned-files/annotations', response_model=AnnotationsOut)
+async def scanned_files_annotations(
+    body: FilesSelection, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    """Места и люди (лица) файлов одним запросом — для индикации на карточках."""
+    file_ids, _ = await _checked_file_ids(session, body, scope)
+    rows = await get_file_annotations(session, file_ids)
+    person_ids = {
+        face.person_id for row in rows for face in row['faces'] if face.person_id is not None
+    }
+    names = await get_names_map(session, person_ids)
+    items = []
+    for row in rows:
+        scanned = row['scanned_file']
+        places = [
+            FilePlaceOut(**PlaceOut.model_validate(place).model_dump(), source=source)
+            for place, source in row['places']
+        ]
+        faces = [
+            FaceRefOut(
+                id=face.id,
+                person_id=face.person_id,
+                person_name=names.get(face.person_id),
+                has_crop=face.crop_path is not None,
+            )
+            for face in row['faces']
+        ]
+        items.append(
+            FileAnnotationsOut(
+                scanned_file_id=scanned.id,
+                catalog_file_id=scanned.catalog_file_id,
+                filename=scanned.filename,
+                places=places,
+                faces=faces,
+                faces_count=len(faces),
+            )
+        )
+    return AnnotationsOut(items=items)

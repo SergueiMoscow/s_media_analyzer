@@ -617,3 +617,91 @@ def test_manual_places_by_paths_scope_and_validation(client, world):
         'place_ids': [places['East'], 999999],
     }
     assert client.put('/scanned-files/places', json=missing).status_code == 404
+
+
+def test_annotations_places_and_people(client, world):
+    from repositories.faces import insert_face
+    from repositories.persons import upsert_person_name
+
+    files = world['files']
+    fid = files['big_old']
+    person_id = uuid.uuid4()
+    bbox = {'x': 0.1, 'y': 0.1, 'w': 0.5, 'h': 0.5}
+
+    async def _seed():
+        async with AsyncSession() as session:
+            await upsert_person_name(session, person_id, 'Аня')
+            await insert_face(
+                session,
+                fid,
+                bbox,
+                [1.0] + [0.0] * 511,
+                0.9,
+                cluster_id=None,
+                person_id=person_id,
+                match_score=None,
+                status='confirmed',
+                crop_path='a.jpg',
+            )
+            await insert_face(
+                session,
+                fid,
+                bbox,
+                [0.0] * 512,
+                0.8,
+                cluster_id=None,
+                person_id=None,
+                match_score=None,
+                status='auto',
+            )
+            await insert_face(
+                session,
+                fid,
+                bbox,
+                [0.0] * 512,
+                0.7,
+                cluster_id=None,
+                person_id=None,
+                match_score=None,
+                status='rejected',
+            )
+            await session.commit()
+
+    asyncio.run(_seed())
+    body = {'scanned_file_ids': [fid, files['east']]}
+    items = {
+        i['scanned_file_id']: i
+        for i in client.post('/scanned-files/annotations', params=SCOPE, json=body).json()['items']
+    }
+    big = items[fid]
+    assert [p['name_en'] for p in big['places']] == ['Testland', 'West', 'Bigcity']
+    assert all(p['source'] == 'auto' for p in big['places'])
+    assert big['catalog_file_id'] is not None
+    assert big['faces_count'] == 2  # rejected не считается
+    named = [f for f in big['faces'] if f['person_name'] == 'Аня']
+    assert len(named) == 1
+    assert named[0]['person_id'] == str(person_id)
+    assert named[0]['has_crop'] is True
+    assert any(f['person_name'] is None for f in big['faces'])
+    assert items[files['east']]['faces'] == []
+    assert [p['name_en'] for p in items[files['east']]['places']] == ['Testland', 'East']
+
+
+def test_annotations_by_paths_and_scope(client, world):
+    body = {
+        'storage_id': str(MINE),
+        'folder_path': '',
+        'filenames': ['old.jpg', 'east.jpg', 'absent.jpg'],
+    }
+    items = client.post('/scanned-files/annotations', params=SCOPE, json=body).json()['items']
+    assert {i['filename'] for i in items} == {'old.jpg', 'east.jpg'}  # absent пропущен
+    foreign = {**body, 'storage_id': str(FOREIGN)}
+    assert client.post('/scanned-files/annotations', params=SCOPE, json=foreign).status_code == 404
+    assert (
+        client.post(
+            '/scanned-files/annotations',
+            params=SCOPE,
+            json={'scanned_file_ids': [world['files']['foreign']]},
+        ).status_code
+        == 404
+    )
