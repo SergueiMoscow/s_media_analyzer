@@ -13,6 +13,8 @@ ANALYSIS_TABLES = {
     'person_names',
     'person_ref_embeddings',
     'media_geo',
+    'places',
+    'media_places',
 }
 
 
@@ -42,3 +44,4 @@ def test_migration_downgrade_upgrade(apply_migrations):
             )
         }
         assert {'source_cluster_id', 'source_face_id'} <= columns
+        assert 'places' in inspector.get_table_names(schema=settings.ANALYSIS_SCHEMA)

@@ -55,6 +55,11 @@ class Settings(BaseSettings):
     CROP_MAX_SIDE: int = 256
     CROP_JPEG_QUALITY: int = 90
 
+    # Места (contracts/places.md): каталог файлов справочника и радиусы поиска.
+    PLACES_DATA_DIR: str = ''
+    PLACES_CITY_RADIUS_KM: float = 10.0
+    PLACES_BORDER_FALLBACK_KM: float = 25.0
+
     # Воркер
     WORKER_CONCURRENCY: int = 1
     WORKER_NICE: int = 10

@@ -1,0 +1,206 @@
+"""Эндпоинты мест (contracts/places.md §5)."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+
+from api.deps import (
+    get_scanned_by_catalog_in_scope_or_404,
+    get_scanned_in_scope_or_404,
+    get_scope,
+    get_session,
+    require_api_key,
+)
+from common.exceptions import BadRequest, NotFound
+from repositories.places import (
+    clear_manual_geo,
+    files_in_scope_or_none,
+    get_ancestors,
+    get_file_places,
+    get_place,
+    list_place_files,
+    list_places_with_files,
+    search_gazetteer,
+    set_manual_geo,
+    set_manual_places,
+)
+from repositories.scope import Scope
+from schemas.common import Page
+from schemas.places import (
+    FilesSelection,
+    FilePlaceOut,
+    FilePlacesOut,
+    ManualGeoRequest,
+    ManualPlacesRequest,
+    PlaceDetailOut,
+    PlaceFileOut,
+    PlaceLevel,
+    PlaceOut,
+    PlaceSearchItem,
+    PlaceSearchResult,
+    PlaceWithFilesOut,
+    UpdatedOut,
+)
+
+router = APIRouter(dependencies=[Depends(require_api_key)])
+
+
+def _display_name(place) -> str:
+    return place.name_ru or place.name_en
+
+
+def _place_not_found() -> NotFound:
+    return NotFound(error_code='not_found', error_message='Place not found')
+
+
+@router.get('/places', response_model=Page[PlaceWithFilesOut])
+async def places_list(
+    session=Depends(get_session),
+    level: PlaceLevel | None = None,
+    parent_id: int | None = None,
+    include_unindexed: bool = False,
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    scope: Scope = Depends(get_scope),
+):
+    rows, total = await list_places_with_files(
+        session,
+        level=level,
+        parent_id=parent_id,
+        scope=scope,
+        catalog_only=not include_unindexed,
+        limit=limit,
+        offset=offset,
+    )
+    items = [
+        PlaceWithFilesOut(
+            **PlaceOut.model_validate(row['place']).model_dump(),
+            files_count=row['files_count'],
+            cover=row['cover'],
+        )
+        for row in rows
+    ]
+    return Page(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get('/places/search', response_model=PlaceSearchResult)
+async def places_search(
+    q: str = Query(min_length=2, max_length=100),
+    level: PlaceLevel | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    session=Depends(get_session),
+):
+    places = await search_gazetteer(session, q, level=level, limit=limit)
+    items = []
+    for place in places:
+        chain = [*await get_ancestors(session, place), place]
+        items.append(
+            PlaceSearchItem(
+                **PlaceOut.model_validate(place).model_dump(),
+                path=' / '.join(_display_name(p) for p in chain),
+            )
+        )
+    return PlaceSearchResult(items=items)
+
+
+@router.get('/places/{place_id}', response_model=PlaceDetailOut)
+async def place_detail(place_id: int, session=Depends(get_session)):
+    place = await get_place(session, place_id)
+    if place is None:
+        raise _place_not_found()
+    ancestors = await get_ancestors(session, place)
+    return PlaceDetailOut(
+        **PlaceOut.model_validate(place).model_dump(),
+        ancestors=[PlaceOut.model_validate(p) for p in ancestors],
+    )
+
+
+@router.get('/places/{place_id}/files', response_model=Page[PlaceFileOut])
+async def place_files(
+    place_id: int,
+    session=Depends(get_session),
+    include_unindexed: bool = False,
+    limit: int = Query(default=100, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    scope: Scope = Depends(get_scope),
+):
+    if await get_place(session, place_id) is None:
+        raise _place_not_found()
+    rows, total = await list_place_files(
+        session,
+        place_id,
+        scope=scope,
+        catalog_only=not include_unindexed,
+        limit=limit,
+        offset=offset,
+    )
+    return Page(items=rows, total=total, limit=limit, offset=offset)
+
+
+async def _file_places_out(session, file_id: int) -> FilePlacesOut:
+    rows = await get_file_places(session, file_id)
+    items = [
+        FilePlaceOut(**PlaceOut.model_validate(place).model_dump(), source=source)
+        for place, source in rows
+    ]
+    return FilePlacesOut(items=items, manual=any(item.source == 'manual' for item in items))
+
+
+@router.get('/scanned-files/{file_id}/places', response_model=FilePlacesOut)
+async def scanned_file_places(
+    file_id: int, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    await get_scanned_in_scope_or_404(session, file_id, scope)
+    return await _file_places_out(session, file_id)
+
+
+@router.get('/catalog-files/{catalog_file_id}/places', response_model=FilePlacesOut)
+async def catalog_file_places(
+    catalog_file_id: UUID, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    scanned = await get_scanned_by_catalog_in_scope_or_404(session, catalog_file_id, scope)
+    return await _file_places_out(session, scanned.id)
+
+
+async def _checked_file_ids(session, body: FilesSelection, scope: Scope) -> list[int]:
+    checked = await files_in_scope_or_none(
+        session,
+        scope,
+        scanned_file_ids=body.scanned_file_ids,
+        catalog_file_ids=body.catalog_file_ids,
+    )
+    if checked is None:
+        raise NotFound(error_code='not_found', error_message='File not found')
+    return checked
+
+
+@router.put('/scanned-files/places', response_model=UpdatedOut)
+async def scanned_files_set_places(
+    body: ManualPlacesRequest, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    file_ids = await _checked_file_ids(session, body, scope)
+    place = None
+    if body.place_id is not None:
+        place = await get_place(session, body.place_id)
+        if place is None:
+            raise _place_not_found()
+    await set_manual_places(session, file_ids, place)
+    await session.commit()
+    return UpdatedOut(updated=len(file_ids))
+
+
+@router.put('/scanned-files/geo', response_model=UpdatedOut)
+async def scanned_files_set_geo(
+    body: ManualGeoRequest, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    if (body.lat is None) != (body.lon is None):
+        raise BadRequest(
+            error_code='incorrect_data', error_message='lat and lon must be set together'
+        )
+    file_ids = await _checked_file_ids(session, body, scope)
+    if body.lat is None:
+        await clear_manual_geo(session, file_ids)
+    else:
+        await set_manual_geo(session, file_ids, body.lat, body.lon)
+    await session.commit()
+    return UpdatedOut(updated=len(file_ids))

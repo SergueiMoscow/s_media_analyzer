@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.settings import settings
 from db.models import Face, FaceCluster, MediaAnalysis, MediaGeo, ScannedFile
 
-ANALYSIS_KINDS = ['faces', 'geo']
+ANALYSIS_KINDS = ['faces', 'geo', 'places']
 ANALYSIS_STATUSES = ['pending', 'processing', 'done', 'failed', 'skipped']
 
 

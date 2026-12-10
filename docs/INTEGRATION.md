@@ -116,7 +116,9 @@ folder_path, filename)`).
   `person_id`, `match_score`, `status`);
 - `person_refs` — кэш глобальных людей из s_media_api;
 - `person_ref_embeddings` — эталонные эмбеддинги (`vector(512)`);
-- `media_geo` — геоданные (`lat`, `lon`, `alt`, `taken_at`, `source`).
+- `media_geo` — геоданные (`lat`, `lon`, `alt`, `taken_at`, `source`);
+- `places` — справочник мест (страна/регион/город, PostGIS), `media_places` — привязка
+  файлов к местам (см. §9).
 
 FK на `files` — `ON DELETE CASCADE` (для этого роль `analyzer` получает
 `REFERENCES`). Alembic использует отдельную таблицу версий
@@ -143,9 +145,10 @@ FK на `files` — `ON DELETE CASCADE` (для этого роль `analyzer` �
 ## 7. Порядок развёртывания на узле
 
 1. s_media_service создаёт свою схему (`main`) и таблицу `files`.
-2. Суперпользователь выполняет `docs/db-role.sql` (расширение `vector`, роль
-   `analyzer`, схема `analysis`, гранты на `files`).
+2. Суперпользователь выполняет `docs/db-role.sql` (расширения `vector`, `postgis`,
+   `pg_trgm`, роль `analyzer`, схема `analysis`, гранты на `files`).
 3. Анализатор накатывает миграции: `alembic upgrade head`.
+4. Справочник мест: файлы в `PLACES_DATA_DIR` (§9) и `python cli.py places import`.
 
 > В `docker-compose.example.yml` PostgreSQL общий с s_media_service; роль и
 > расширение создаются через `docs/db-role.sql`.
@@ -167,3 +170,58 @@ FK на `files` — `ON DELETE CASCADE` (для этого роль `analyzer` �
 Область всегда подставляет s_media_api (значение клиента отбрасывается). Внутренние
 (`catalog-links`, `catalog-files/{id}/link`, `persons/sync`) и админские эндпоинты
 (`admin/*`, `stats`, `queue`, `rescan`) области не принимают.
+
+## 9. Места (релиз places)
+
+Контракт: `contracts/places.md`. Категория «Места»: страна → регион → город.
+
+**Справочник** (`analysis.places`) — офлайн, без внешних API:
+
+| Уровень | Источник | Как определяется по точке |
+|---|---|---|
+| `country` | Natural Earth `ne_10m_admin_0_countries.geojson` | полигон покрывает точку |
+| `region` | Natural Earth `ne_10m_admin_1_states_provinces.geojson` | полигон (в той же стране) |
+| `city` | GeoNames `cities1000` + `alternateNamesV2` (только `ru`) | см. ниже |
+
+- Нет полигона, покрывающего точку (сглаженное побережье, море) — ближайший в пределах
+  `PLACES_BORDER_FALLBACK_KM` (25 км).
+- Город: кандидаты той же страны в радиусе. Город считается кругом радиусом
+  `0.004·√population` км (макс. 20): если точка внутри одного или нескольких — самый
+  крупный (районы большого города в GeoNames — отдельные `PPL`, напр. «Paris 16
+  Passy»); иначе ближайший в пределах `PLACES_CITY_RADIUS_KM` (10 км).
+- Имена: `name_ru`/`name_en` Natural Earth; у городов `name_en` = поле `name`
+  GeoNames, `name_ru` — лучшее `ru` из alternateNames (preferred → short → первое;
+  исторические и разговорные пропускаются). У регионов NE пустое `name_ru` дополняется
+  из GeoNames по `gn_id`.
+- Связь: регион → страна по `adm0_a3`; город → регион по полигону (иначе ближайший в
+  пределах fallback, иначе страна по полигону/коду). `country_id` хранится у всех уровней.
+- Лицензии: GeoNames CC-BY 4.0 (атрибуция в UI), Natural Earth — public domain.
+
+**Импорт:** `python cli.py places import [--dir DIR] [--no-requeue]` — идемпотентный
+UPSERT по `(source, external_id)` (id мест и привязки сохраняются), затем пересчёт.
+Файлы: два GeoJSON (github.com/nvkelso/natural-earth-vector, `geojson/`),
+`cities1000.zip`, `alternateNamesV2.zip` (download.geonames.org/export/dump/; вместо него
+можно положить каталог `alternatenames/` с файлами стран). Полный импорт ~2 мин.
+`python cli.py places requeue` — пересчитать места всех файлов с гео.
+
+**Очередь:** вид `places` ставится процессором `geo` после записи координат, ручной
+точкой и `places requeue`. Нет `media_geo` → `skipped`; пустой справочник → `skipped`
+с `error='gazetteer empty'` (после импорта — `requeue`). Ручные места (`source='manual'`)
+авторасчёт не трогает.
+
+**Эндпоинты** (область `storage_ids` — как в §8; `include_unindexed` — как в `/geo/search`):
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /places` | места с файлами: `level`, `parent_id`, счётчик, обложка (самый свежий файл) |
+| `GET /places/search?q=` | поиск по всему справочнику (ru/en, trigram), с `path` |
+| `GET /places/{id}` | место + `ancestors` |
+| `GET /places/{id}/files` | файлы места (`taken_at DESC`) |
+| `GET /scanned-files/{id}/places`, `GET /catalog-files/{uuid}/places` | места файла |
+| `PUT /scanned-files/places` | ручная привязка `{scanned_file_ids, place_id}` (место + предки), `place_id: null` — сброс на авто |
+| `PUT /scanned-files/geo` | ручная точка `{scanned_file_ids, lat, lon}`; `lat = lon = null` — сброс (гео извлекается заново) |
+
+Пакетные `PUT` — до 1000 файлов; вместо `scanned_file_ids` можно передать
+`catalog_file_ids` (uuid каталога; ровно одно из двух, иначе 400). Файл вне области →
+404 на весь запрос; несуществующий `scanned_file_id` → 404, а файл каталога, не
+известный анализатору, пропускается (`updated` — сколько файлов изменено).

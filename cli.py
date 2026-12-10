@@ -1,5 +1,5 @@
 # flake8: noqa: T201
-"""CLI для проверки: analyze, reconcile, cleanup-crops."""
+"""CLI: analyze, reconcile, cleanup-crops, recrop, places import|requeue."""
 import argparse
 import asyncio
 import logging
@@ -17,8 +17,13 @@ from services.scanner import file_kind, scan_folder
 from worker.processors import faces as faces_proc
 from worker.processors.faces import process_faces_task
 from worker.processors.geo import process_geo_task
+from worker.processors.places import process_places_task
 
-PROCESSORS = {'geo': process_geo_task, 'faces': process_faces_task}
+PROCESSORS = {
+    'geo': process_geo_task,
+    'places': process_places_task,
+    'faces': process_faces_task,
+}
 
 
 async def _drain_queue(kinds: list[str]) -> int:
@@ -138,6 +143,37 @@ async def _recrop(args) -> None:
     print(f'пересоздано вырезок: {recropped}, ошибок: {failed}')
 
 
+async def _places_requeue() -> int:
+    from repositories.places import requeue_all_places
+
+    async with AsyncSession() as session:
+        queued = await requeue_all_places(session)
+        await session.commit()
+    return queued
+
+
+async def _places(args) -> None:
+    """Справочник мест: импорт (contracts/places.md §6) и пересчёт привязок."""
+    if args.action == 'import':
+        from db.connector import Session
+        from services.places_import import import_gazetteer
+
+        data_dir = args.dir or settings.PLACES_DATA_DIR
+        if not data_dir:
+            raise SystemExit('Укажите --dir или PLACES_DATA_DIR')
+        with Session() as session:
+            result = await asyncio.to_thread(import_gazetteer, session, data_dir)
+            session.commit()
+        print(
+            f'страны={result.countries} регионы={result.regions} '
+            f'города={result.cities} имена_ru={result.names}'
+        )
+        if args.no_requeue:
+            return
+    queued = await _places_requeue()
+    print(f'поставлено задач places: {queued}')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog='s_media_analyzer')
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -162,6 +198,12 @@ def main() -> None:
     g.add_argument('--face-id', type=int, default=None)
     g.add_argument('--all', action='store_true')
     p.set_defaults(func=_recrop)
+
+    p = sub.add_parser('places')
+    p.add_argument('action', choices=['import', 'requeue'])
+    p.add_argument('--dir', default=None, help='каталог файлов справочника (PLACES_DATA_DIR)')
+    p.add_argument('--no-requeue', action='store_true', help='не ставить пересчёт после импорта')
+    p.set_defaults(func=_places)
 
     args = parser.parse_args()
     if args.cmd == 'analyze':

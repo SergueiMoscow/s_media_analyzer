@@ -58,7 +58,7 @@ class MediaAnalysis(Base):
     __tablename__ = 'media_analysis'
     __table_args__ = (
         UniqueConstraint('file_id', 'kind', name='uq_media_analysis_file_kind'),
-        CheckConstraint("kind IN ('faces', 'geo')", name='ck_media_analysis_kind'),
+        CheckConstraint("kind IN ('faces', 'geo', 'places')", name='ck_media_analysis_kind'),
         CheckConstraint(
             "status IN ('pending', 'processing', 'done', 'failed', 'skipped')",
             name='ck_media_analysis_status',
@@ -271,3 +271,50 @@ class MediaGeo(Base):
     @property
     def catalog_file_id(self):
         return self.scanned_file.catalog_file_id if self.scanned_file else None
+
+
+class Place(Base):
+    """Справочник мест: страна / регион / город (контракт places.md §3).
+
+    Геометрия (``geom`` — MultiPolygon страны/региона, ``point`` — точка) есть
+    только в БД (PostGIS); ORM её не отображает — запросы с ней идут через SQL.
+    """
+
+    __tablename__ = 'places'
+    __table_args__ = (
+        CheckConstraint("level IN ('country', 'region', 'city')", name='ck_places_level'),
+        CheckConstraint("source IN ('naturalearth', 'geonames')", name='ck_places_source'),
+        UniqueConstraint('source', 'external_id', name='uq_places_source_external'),
+    )
+
+    id = Column(BigInteger, primary_key=True)
+    level = Column(String, nullable=False)
+    parent_id = Column(BigInteger, ForeignKey('places.id', ondelete='CASCADE'), nullable=True)
+    country_id = Column(BigInteger, ForeignKey('places.id', ondelete='CASCADE'), nullable=True)
+    name_ru = Column(String, nullable=True)
+    name_en = Column(String, nullable=False)
+    country_code = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    external_id = Column(String, nullable=False)
+    geonames_id = Column(BigInteger, nullable=True)
+    population = Column(BigInteger, nullable=True)
+
+    @property
+    def place_id(self) -> int:
+        return self.id
+
+
+class MediaPlace(Base):
+    """Привязка файла к месту (auto — по координатам, manual — вручную)."""
+
+    __tablename__ = 'media_places'
+    __table_args__ = (
+        CheckConstraint("source IN ('auto', 'manual')", name='ck_media_places_source'),
+    )
+
+    file_id = Column(
+        BigInteger, ForeignKey('scanned_files.id', ondelete='CASCADE'), primary_key=True
+    )
+    place_id = Column(BigInteger, ForeignKey('places.id', ondelete='CASCADE'), primary_key=True)
+    source = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text('now()'))

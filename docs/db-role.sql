@@ -3,8 +3,11 @@
 -- Выполняется суперпользователем (например, postgres). Расширение pgvector
 -- требует суперпользователя, поэтому удобно выполнить весь скрипт один раз.
 
--- 1. Расширение pgvector (тип vector(512)).
+-- 1. Расширения: pgvector (тип vector(512)); PostGIS и pg_trgm — «Места»
+--    (contracts/places.md). PostGIS должен быть установлен в образе/пакетах PostgreSQL.
 CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- 2. Роль анализатора.
 DO $$

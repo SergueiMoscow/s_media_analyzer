@@ -4,7 +4,7 @@ import logging
 import os
 
 from db.connector import AsyncSession
-from repositories.analysis import complete_task, record_error, upsert_media_geo
+from repositories.analysis import complete_task, queue_tasks, record_error, upsert_media_geo
 from repositories.scanned_files import full_path, get_by_id
 from services.geo_service import extract_geo
 
@@ -44,6 +44,8 @@ async def process_geo_task(task) -> None:
             await upsert_media_geo(
                 session, file_id, geo.lat, geo.lon, geo.alt, geo.taken_at, source
             )
+            # Места определяются по координатам — следующая задача цепочки.
+            await queue_tasks(session, file_id, ['places'])
             await complete_task(session, task_id, 'done')
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.exception('geo task %s failed', task_id)

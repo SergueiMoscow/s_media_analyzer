@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.cors import CORSMiddleware
 
-from api.views import admin, clusters, faces, files, geo, health, persons
+from api.views import admin, clusters, faces, files, geo, health, persons, places
 from common.exceptions import (
     BaseApiException,
     handle_exception_response,
@@ -43,6 +43,7 @@ app.add_exception_handler(RequestValidationError, handle_validation_error_handle
 
 app.include_router(health.router)
 app.include_router(geo.router)
+app.include_router(places.router)
 app.include_router(files.router)
 app.include_router(faces.router)
 app.include_router(clusters.router)

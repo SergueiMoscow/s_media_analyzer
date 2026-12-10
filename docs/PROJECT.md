@@ -41,7 +41,7 @@ repositories/   # доступ к данным (scanned_files, analysis, faces, 
 schemas/        # Pydantic-схемы (common, files, geo, faces, clusters, persons)
 services/       # логика (scanner, crops, reconcile, clustering, geo_service,
                 #          faces_service, model, thumbnails)
-worker/         # main.py, discovery.py, queue.py, processors/{faces,geo}.py
+worker/         # main.py, discovery.py, queue.py, processors/{faces,geo,places}.py
 imaging.py      # открытие, EXIF-ориентация, масштаб, RGB->BGR
 cli.py          # python -m cli analyze|reconcile|cleanup-crops
 alembic/        # миграции (version_table=alembic_version_analysis, schema analysis)
@@ -101,13 +101,15 @@ API, в `worker.main` и в CLI; завершается с ошибкой, ес�
 | Таблица | Назначение | Ключевые поля |
 | --- | --- | --- |
 | `scanned_files` | реестр файлов со сканирования | `id` bigserial PK; `storage_id` uuid; `folder_path`; `filename`; `size`; `mtime_ns`; `kind` (image/video/other); `status` (present/missing); `catalog_file_id`; `UNIQUE(storage_id,folder_path,filename)` |
-| `media_analysis` | очередь/учёт обработки | `id`; `file_id`→scanned_files (CASCADE); `kind` (faces/geo); `status` (pending/processing/done/failed/skipped); `analyzer_version`; `attempts`; `locked_at`; `error`; `UNIQUE(file_id,kind)` |
+| `media_analysis` | очередь/учёт обработки | `id`; `file_id`→scanned_files (CASCADE); `kind` (faces/geo/places); `status` (pending/processing/done/failed/skipped); `analyzer_version`; `attempts`; `locked_at`; `error`; `UNIQUE(file_id,kind)` |
 | `face_clusters` | кластеры лиц | `id`; `centroid` vector(512); `size`; `person_id` uuid; `ignored` bool |
 | `faces` | лица | `id`; `file_id`→scanned_files; `bbox_x/y/w/h` real (0..1); `embedding` vector(512); `det_score`; `model_name`; `analyzer_version`; `cluster_id`; `person_id` uuid; `match_score`; `status` (auto/confirmed/rejected); `crop_path` (относительно FACES_DIR) |
 | `person_refs` | кэш глобальных людей (из s_media_api) | `person_id` uuid PK; `synced_at` |
 | `person_names` | **имена (алиасы) человека** | `id`; `person_id`→person_refs (CASCADE); `name`; `UNIQUE(person_id,name)` |
 | `person_ref_embeddings` | эталонные эмбеддинги людей | `id`; `person_id`→person_refs (CASCADE); `embedding` vector(512); `source_cluster_id`→face_clusters (SET NULL); `source_face_id`→faces (CASCADE); оба `NULL` — эталон из `PUT /persons/sync`; частичные UNIQUE по `source_cluster_id`/`source_face_id` (у лица/кластера не больше одного эталона) |
 | `media_geo` | геоданные (одна на файл) | `file_id` PK→scanned_files; `lat`; `lon`; `alt`; `taken_at`; `source` (exif/video/manual) |
+| `places` | справочник мест (docs/INTEGRATION.md §9) | `id`; `level` (country/region/city); `parent_id`, `country_id`→places; `name_ru`; `name_en`; `country_code`; `source` (naturalearth/geonames); `external_id`; `geonames_id`; `population`; `geom` MultiPolygon / `point` Point (PostGIS, GiST); trigram по именам; `UNIQUE(source,external_id)` |
+| `media_places` | места файла | PK(`file_id`→scanned_files, `place_id`→places) CASCADE; `source` (auto/manual) |
 
 Индексы: b-tree (`ix_*`) + HNSW (`ix_faces_embedding`, `ix_person_ref_emb`,
 `vector_cosine_ops`).
