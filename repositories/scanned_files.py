@@ -1,5 +1,4 @@
 """Реестр файлов анализатора (scanned_files) и путь к файлу на диске."""
-
 import os
 from uuid import UUID
 
@@ -81,7 +80,9 @@ async def upsert_file(
         await session.flush()
         return scanned, True, False
 
-    changed = existing.size != size or existing.mtime_ns != mtime_ns or existing.status != 'present'
+    changed = (
+        existing.size != size or existing.mtime_ns != mtime_ns or existing.status != 'present'
+    )
     existing.size = size
     existing.mtime_ns = mtime_ns
     existing.kind = kind
@@ -159,7 +160,9 @@ async def set_catalog_file_id(
     session: AsyncSession, file_id: int, catalog_file_id: UUID | None
 ) -> None:
     await session.execute(
-        update(ScannedFile).where(ScannedFile.id == file_id).values(catalog_file_id=catalog_file_id)
+        update(ScannedFile)
+        .where(ScannedFile.id == file_id)
+        .values(catalog_file_id=catalog_file_id)
     )
 
 

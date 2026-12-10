@@ -29,7 +29,7 @@ class ScanRequest(BaseModel):
     storage_id: UUID
     folder_path: str = ''
     recursive: bool = True
-    kinds: list[AnalysisKind] = Field(default_factory=lambda: ['faces', 'geo'])
+    kinds: list[AnalysisKind] = Field(default_factory=lambda: ['faces', 'geo', 'dates'])
     limit: int | None = None
 
 
@@ -41,7 +41,7 @@ class ScanResult(BaseModel):
 
 
 class RescanRequest(BaseModel):
-    kinds: list[AnalysisKind] = Field(default_factory=lambda: ['faces', 'geo'])
+    kinds: list[AnalysisKind] = Field(default_factory=lambda: ['faces', 'geo', 'dates'])
 
 
 class CatalogLink(BaseModel):

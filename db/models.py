@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -58,7 +59,9 @@ class MediaAnalysis(Base):
     __tablename__ = 'media_analysis'
     __table_args__ = (
         UniqueConstraint('file_id', 'kind', name='uq_media_analysis_file_kind'),
-        CheckConstraint("kind IN ('faces', 'geo', 'places')", name='ck_media_analysis_kind'),
+        CheckConstraint(
+            "kind IN ('faces', 'geo', 'places', 'dates')", name='ck_media_analysis_kind'
+        ),
         CheckConstraint(
             "status IN ('pending', 'processing', 'done', 'failed', 'skipped')",
             name='ck_media_analysis_status',
@@ -318,3 +321,29 @@ class MediaPlace(Base):
     place_id = Column(BigInteger, ForeignKey('places.id', ondelete='CASCADE'), primary_key=True)
     source = Column(String, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=text('now()'))
+
+
+class MediaDate(Base):
+    """Дата съёмки файла: интервал [date_from, date_to] с точностью precision."""
+
+    __tablename__ = 'media_dates'
+    __table_args__ = (
+        CheckConstraint('date_to >= date_from', name='ck_media_dates_range'),
+        CheckConstraint(
+            "precision IN ('datetime', 'day', 'month', 'year', 'years')",
+            name='ck_media_dates_precision',
+        ),
+        CheckConstraint(
+            "source IN ('manual', 'exif', 'filename', 'folder')", name='ck_media_dates_source'
+        ),
+    )
+
+    file_id = Column(
+        BigInteger, ForeignKey('scanned_files.id', ondelete='CASCADE'), primary_key=True
+    )
+    date_from = Column(Date, nullable=False)
+    date_to = Column(Date, nullable=False)
+    taken_at = Column(DateTime(timezone=False), nullable=True)
+    precision = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=text('now()'))

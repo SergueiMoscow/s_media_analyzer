@@ -705,3 +705,37 @@ def test_annotations_by_paths_and_scope(client, world):
         ).status_code
         == 404
     )
+
+
+def test_manual_places_requires_explicit_place(client, world):
+    fid = world['files']['big_old']
+    response = client.put('/scanned-files/places', json={'scanned_file_ids': [fid]})
+    assert response.status_code == 400
+    both = {'scanned_file_ids': [fid], 'place_id': None, 'place_ids': []}
+    assert client.put('/scanned-files/places', json=both).status_code == 400
+
+
+def test_paths_selection_normalizes_folder(client, world):
+    body = {
+        'storage_id': str(MINE),
+        'folder_path': '/',
+        'filenames': ['old.jpg'],
+        'place_ids': [world['places']['East']],
+    }
+    assert client.put('/scanned-files/places', params=SCOPE, json=body).json() == {
+        'updated': 1,
+        'skipped': 0,
+    }
+
+
+def test_place_path_skips_repeated_names():
+    from types import SimpleNamespace
+
+    from api.views.places import place_path
+
+    chain = [
+        SimpleNamespace(name_ru='Аргентина', name_en='Argentina'),
+        SimpleNamespace(name_ru='Буэнос-Айрес', name_en='Buenos Aires'),
+        SimpleNamespace(name_ru='буэнос-айрес', name_en='Buenos Aires'),
+    ]
+    assert place_path(chain) == 'Аргентина / Буэнос-Айрес'

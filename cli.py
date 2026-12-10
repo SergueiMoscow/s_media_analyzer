@@ -1,5 +1,5 @@
 # flake8: noqa: T201
-"""CLI: analyze, reconcile, cleanup-crops, recrop, places import|requeue."""
+"""CLI: analyze, reconcile, cleanup-crops, recrop, places import|requeue, dates requeue."""
 import argparse
 import asyncio
 import logging
@@ -17,11 +17,13 @@ from services.scanner import file_kind, scan_folder
 from worker.processors import faces as faces_proc
 from worker.processors.faces import process_faces_task
 from worker.processors.geo import process_geo_task
+from worker.processors.dates import process_dates_task
 from worker.processors.places import process_places_task
 
 PROCESSORS = {
     'geo': process_geo_task,
     'places': process_places_task,
+    'dates': process_dates_task,
     'faces': process_faces_task,
 }
 
@@ -174,6 +176,16 @@ async def _places(args) -> None:
     print(f'поставлено задач places: {queued}')
 
 
+async def _dates(args) -> None:  # pylint: disable=unused-argument
+    """Пересчёт даты съёмки всех фото/видео (contracts/places.md §10)."""
+    from repositories.dates import requeue_all_dates
+
+    async with AsyncSession() as session:
+        queued = await requeue_all_dates(session)
+        await session.commit()
+    print(f'поставлено задач dates: {queued}')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog='s_media_analyzer')
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -183,7 +195,7 @@ def main() -> None:
     p.add_argument('--path', default='')
     p.add_argument('--no-save-crops', action='store_true')
     p.add_argument('--limit', type=int, default=None)
-    p.add_argument('--kinds', default='faces,geo')
+    p.add_argument('--kinds', default='faces,geo,dates')
     p.add_argument('--dry-run', action='store_true')
     p.set_defaults(func=_analyze)
 
@@ -204,6 +216,10 @@ def main() -> None:
     p.add_argument('--dir', default=None, help='каталог файлов справочника (PLACES_DATA_DIR)')
     p.add_argument('--no-requeue', action='store_true', help='не ставить пересчёт после импорта')
     p.set_defaults(func=_places)
+
+    p = sub.add_parser('dates')
+    p.add_argument('action', choices=['requeue'])
+    p.set_defaults(func=_dates)
 
     args = parser.parse_args()
     if args.cmd == 'analyze':

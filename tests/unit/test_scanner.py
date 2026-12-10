@@ -11,8 +11,8 @@ def test_file_kind():
 
 
 def test_kinds_for():
-    assert kinds_for('image') == ['faces', 'geo']
-    assert kinds_for('video') == ['geo']
+    assert kinds_for('image') == ['faces', 'geo', 'dates']
+    assert kinds_for('video') == ['geo', 'dates']
     assert kinds_for('other') == []
 
 

@@ -29,9 +29,9 @@ def normalize_folder_path(folder_path: str) -> str:
 
 def kinds_for(kind: str) -> list[str]:
     if kind == 'image':
-        return ['faces', 'geo']
+        return ['faces', 'geo', 'dates']
     if kind == 'video':
-        return ['geo']
+        return ['geo', 'dates']
     return []
 
 
@@ -53,7 +53,7 @@ async def scan_folder(  # noqa: C901
 ) -> ScanResult:
     """Обходит папку на диске, регистрирует файлы и ставит задачи анализа."""
     if kinds is None:
-        kinds = ['faces', 'geo']
+        kinds = ['faces', 'geo', 'dates']
     root = settings.scan_roots.get(str(storage_id))
     if not root:
         raise KeyError(f'storage {storage_id} не найден в SCAN_ROOTS')

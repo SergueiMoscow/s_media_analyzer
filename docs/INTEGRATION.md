@@ -218,10 +218,47 @@ UPSERT по `(source, external_id)` (id мест и привязки сохра�
 | `GET /places/{id}` | место + `ancestors` |
 | `GET /places/{id}/files` | файлы места (`taken_at DESC`) |
 | `GET /scanned-files/{id}/places`, `GET /catalog-files/{uuid}/places` | места файла |
-| `PUT /scanned-files/places` | ручная привязка `{scanned_file_ids, place_id}` (место + предки), `place_id: null` — сброс на авто |
+| `PUT /scanned-files/places` | ручная привязка: `place_id` (место + предки) или `place_ids` (несколько мест, у каждого предки); `place_id: null` / `place_ids: []` — сброс на авто. Ровно одно из полей обязательно (иначе 400) |
 | `PUT /scanned-files/geo` | ручная точка `{scanned_file_ids, lat, lon}`; `lat = lon = null` — сброс (гео извлекается заново) |
+| `POST /scanned-files/annotations` | места, лица (`person_id`, `person_name`, `has_crop`) и дата съёмки (§10) файлов — индикация на карточках; только чтение (в s_media_api — уровень `view`) |
 
-Пакетные `PUT` — до 1000 файлов; вместо `scanned_file_ids` можно передать
-`catalog_file_ids` (uuid каталога; ровно одно из двух, иначе 400). Файл вне области →
+Выбор файлов (пакетные `PUT` и `annotations`, до 1000 файлов) — ровно одно из:
+`scanned_file_ids`; `catalog_file_ids` (uuid каталога); `storage_id` + `folder_path` +
+`filenames` (браузер хранилища; `folder_path` нормализуется без ведущих/завершающих
+`/`). Иначе 400. Файл вне области →
 404 на весь запрос; несуществующий `scanned_file_id` → 404, а файл каталога, не
 известный анализатору, пропускается (`updated` — сколько файлов изменено).
+
+## 10. Дата съёмки (релиз card-annotations)
+
+Контракт: `contracts/places.md` §10. Таблица `analysis.media_dates` (миграция
+`0005_media_dates`), одна строка на файл: интервал `date_from`..`date_to`, `taken_at`
+(наивное локальное время, только при точности `datetime`), `precision`, `source`.
+
+**Точность:** `datetime` | `day` | `month` | `year` | `years` (диапазон лет).
+Допустимые годы — 1900..сегодня+1 день; прочее считается мусором и игнорируется.
+
+**Источники и приоритет** (`services/date_service.py`, `resolve_date`):
+
+1. имя файла с полной датой-временем — `YYYYMMDD_HHMMSS` (разделитель `_`/`-`/`T`/пробел,
+   до 3 цифр миллисекунд, напр. `PXL_20250701_123456789`), `YYYY-MM-DD HH.MM.SS`;
+   exiftool в этом случае не запускается;
+2. EXIF/QuickTime: `DateTimeOriginal` → `CreateDate` → `MediaCreateDate` (exiftool);
+3. дата в имени файла: `YYYYMMDD`, `YYYY-MM-DD`;
+4. папки (побеждает самый глубокий сегмент с датой): `YYYY_MM_DD`, `YYYY_MM`, `YYYY`,
+   `YYYY-YYYY`; вложенные `2025/07` и `2025/07/14` уточняют до месяца/дня.
+
+Ничего не найдено — строки нет, клиент показывает дату файла.
+
+**Очередь:** вид `dates` ставится сканером для изображений и видео. Ручная дата
+(`source='manual'`) авторасчётом не перезаписывается (задача → `skipped`).
+`python cli.py dates requeue` — пересчитать даты всех присутствующих медиафайлов
+(после развёртывания релиза — обязательно).
+
+**Эндпоинты:**
+
+| Метод и путь | Назначение |
+|---|---|
+| `PUT /scanned-files/dates` | `{<выбор файлов>, date}`: `'2025-07-01'` (день), `'2025-07'` (месяц), `'2025'` (год), `'2019-2021'` (диапазон лет); `date: null` — сброс на авто (ставится задача `dates`). Поле `date` обязательно; неверный формат → 400. Ответ `{updated, skipped}` |
+| `POST /scanned-files/annotations` | поле `date`: `{date_from, date_to, taken_at, precision, source}` или `null` |
+

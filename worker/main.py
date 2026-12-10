@@ -12,6 +12,7 @@ from db.connector import AsyncSession
 from worker.discovery import run_discovery
 from worker.processors.faces import process_faces_task
 from worker.processors.geo import process_geo_task
+from worker.processors.dates import process_dates_task
 from worker.processors.places import process_places_task
 from worker.queue import claim
 
@@ -31,6 +32,7 @@ SCHEMA_WAIT_TIMEOUT_SEC = 600
 PROCESSORS = {
     'geo': process_geo_task,
     'places': process_places_task,
+    'dates': process_dates_task,
     'faces': process_faces_task,
 }
 

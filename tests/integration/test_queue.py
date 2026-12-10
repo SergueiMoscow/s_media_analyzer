@@ -26,7 +26,7 @@ async def test_stats_processing_field(client, scan_dirs):
     (photos / 'b.jpg').write_bytes(b'fake')
 
     async with AsyncSession() as session:
-        await scan_folder(session, storage_id)
+        await scan_folder(session, storage_id, kinds=['faces', 'geo'])
         tasks = await claim_tasks(session, 'faces', 1, settings.LOCK_TIMEOUT_SEC)
         assert len(tasks) == 1
         file_id = tasks[0].file_id
@@ -57,7 +57,7 @@ async def test_queue_filters_and_total(client, scan_dirs):
         (photos / name).write_bytes(b'fake')
 
     async with AsyncSession() as session:
-        await scan_folder(session, storage_id)
+        await scan_folder(session, storage_id, kinds=['faces', 'geo'])
         await claim_tasks(session, 'faces', 1, settings.LOCK_TIMEOUT_SEC)
         geo = await claim_tasks(session, 'geo', 1, settings.LOCK_TIMEOUT_SEC)
         await complete_task(session, geo[0].id, 'done')
@@ -93,7 +93,7 @@ async def test_queue_pagination_and_order(client, scan_dirs):
         (photos / name).write_bytes(b'fake')
 
     async with AsyncSession() as session:
-        await scan_folder(session, storage_id)
+        await scan_folder(session, storage_id, kinds=['faces', 'geo'])
         rows = await session.execute(select(MediaAnalysis).order_by(MediaAnalysis.id))
         expected = [(t.file_id, t.kind) for t in rows.scalars().all()]
 

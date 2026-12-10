@@ -89,6 +89,8 @@ class FilesSelection(BaseModel):
             raise ValueError('specify exactly one of scanned_file_ids, catalog_file_ids, filenames')
         if self.filenames is not None and self.storage_id is None:
             raise ValueError('storage_id is required with filenames')
+        # Как в сканере: путь папки без ведущих/завершающих '/'.
+        self.folder_path = self.folder_path.strip('/')
         return self
 
 
@@ -98,14 +100,23 @@ class ManualPlacesRequest(FilesSelection):
 
     @model_validator(mode='after')
     def _one_place_mode(self):
-        if self.place_id is not None and self.place_ids is not None:
-            raise ValueError('specify only one of place_id, place_ids')
+        # Ровно одно поле должно быть передано явно: случайный запрос без мест
+        # не должен молча сбрасывать ручные привязки.
+        given = {'place_id', 'place_ids'} & self.model_fields_set
+        if len(given) != 1:
+            raise ValueError('specify exactly one of place_id, place_ids')
         return self
 
 
 class ManualGeoRequest(FilesSelection):
     lat: float | None = Field(default=None, ge=-90, le=90)  # lat=lon=None — сброс
     lon: float | None = Field(default=None, ge=-180, le=180)
+
+
+class ManualDateRequest(FilesSelection):
+    # '2025-07-01' | '2025-07' | '2025' | '2019-2021'; null — сброс на авторасчёт.
+    # Поле обязательно (явный null), чтобы случайный запрос не сбрасывал даты.
+    date: str | None
 
 
 class UpdatedOut(BaseModel):

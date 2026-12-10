@@ -29,7 +29,7 @@ async def test_scan_registers_files_and_queues_tasks(scan_dirs):
                 f'GROUP BY kind ORDER BY kind'
             )
         )
-        assert dict(rows.all()) == {'faces': 1, 'geo': 2}
+        assert dict(rows.all()) == {'dates': 2, 'faces': 1, 'geo': 2}
 
 
 @pytest.mark.usefixtures('apply_migrations')

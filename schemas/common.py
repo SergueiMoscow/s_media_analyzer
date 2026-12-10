@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-AnalysisKind = Literal['faces', 'geo', 'places']
+AnalysisKind = Literal['faces', 'geo', 'places', 'dates']
 AnalysisStatus = Literal['pending', 'processing', 'done', 'failed', 'skipped']
 FaceStatus = Literal['auto', 'confirmed', 'rejected']
 

@@ -13,6 +13,7 @@ from api.deps import (
 )
 from common.exceptions import BadRequest, NotFound
 from repositories.annotations import get_file_annotations
+from repositories.dates import dates_by_files, set_manual_dates
 from repositories.persons import get_names_map
 from repositories.places import (
     clear_manual_geo,
@@ -28,12 +29,13 @@ from repositories.places import (
     set_manual_places,
 )
 from repositories.scope import Scope
-from schemas.annotations import AnnotationsOut, FaceRefOut, FileAnnotationsOut
+from schemas.annotations import AnnotationsOut, FaceRefOut, FileAnnotationsOut, MediaDateOut
 from schemas.common import Page
 from schemas.places import (
     FilePlaceOut,
     FilePlacesOut,
     FilesSelection,
+    ManualDateRequest,
     ManualGeoRequest,
     ManualPlacesRequest,
     PlaceDetailOut,
@@ -45,12 +47,24 @@ from schemas.places import (
     PlaceWithFilesOut,
     UpdatedOut,
 )
+from services.date_service import parse_manual
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 def _display_name(place) -> str:
     return place.name_ru or place.name_en
+
+
+def place_path(chain) -> str:
+    """Путь «страна / регион / город» без повторов подряд
+    («Буэнос-Айрес / Буэнос-Айрес» → «Буэнос-Айрес»)."""
+    names: list[str] = []
+    for item in chain:
+        name = _display_name(item)
+        if not names or names[-1].casefold() != name.casefold():
+            names.append(name)
+    return ' / '.join(names)
 
 
 def _place_not_found() -> NotFound:
@@ -101,7 +115,7 @@ async def places_search(
         items.append(
             PlaceSearchItem(
                 **PlaceOut.model_validate(place).model_dump(),
-                path=' / '.join(_display_name(p) for p in chain),
+                path=place_path(chain),
             )
         )
     return PlaceSearchResult(items=items)
@@ -239,6 +253,7 @@ async def scanned_files_annotations(
         face.person_id for row in rows for face in row['faces'] if face.person_id is not None
     }
     names = await get_names_map(session, person_ids)
+    dates = await dates_by_files(session, file_ids)
     items = []
     for row in rows:
         scanned = row['scanned_file']
@@ -263,6 +278,28 @@ async def scanned_files_annotations(
                 places=places,
                 faces=faces,
                 faces_count=len(faces),
+                date=(
+                    MediaDateOut.model_validate(dates[scanned.id]) if scanned.id in dates else None
+                ),
             )
         )
     return AnnotationsOut(items=items)
+
+
+@router.put('/scanned-files/dates', response_model=UpdatedOut)
+async def scanned_files_set_dates(
+    body: ManualDateRequest, session=Depends(get_session), scope: Scope = Depends(get_scope)
+):
+    """Ручная дата съёмки (полная, месяц, год, диапазон лет) или сброс (null)."""
+    info = None
+    if body.date is not None:
+        info = parse_manual(body.date)
+        if info is None:
+            raise BadRequest(
+                error_code='incorrect_data',
+                error_message='date: YYYY-MM-DD | YYYY-MM | YYYY | YYYY-YYYY',
+            )
+    file_ids, skipped = await _checked_file_ids(session, body, scope)
+    await set_manual_dates(session, file_ids, info)
+    await session.commit()
+    return UpdatedOut(updated=len(file_ids), skipped=skipped)
