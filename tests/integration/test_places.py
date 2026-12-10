@@ -405,7 +405,7 @@ def test_manual_places_override_and_reset(client, world):
     fid = files['big_old']
     body = {'scanned_file_ids': [fid], 'place_id': places['Seaville']}
     response = client.put('/scanned-files/places', params=SCOPE, json=body)
-    assert response.json() == {'updated': 1}
+    assert response.json() == {'updated': 1, 'skipped': 0}
 
     own = client.get(f'/scanned-files/{fid}/places', params=SCOPE).json()
     assert own['manual'] is True
@@ -460,7 +460,10 @@ def test_manual_geo_set_and_reset(client, world):
     assert client.put('/scanned-files/geo', json=out_of_range).status_code == 400
 
     body = {'scanned_file_ids': [fid], 'lat': 37.0, 'lon': 30.5}
-    assert client.put('/scanned-files/geo', params=SCOPE, json=body).json() == {'updated': 1}
+    assert client.put('/scanned-files/geo', params=SCOPE, json=body).json() == {
+        'updated': 1,
+        'skipped': 0,
+    }
     geo = client.get(f'/scanned-files/{fid}/geo').json()
     assert (geo['lat'], geo['lon'], geo['source']) == (37.0, 30.5, 'manual')
     asyncio.run(_process_places(fid))
@@ -499,7 +502,10 @@ def test_manual_places_by_catalog_ids(client, world):
 
     catalog = asyncio.run(_catalog_ids())
     body = {'catalog_file_ids': [str(catalog[files['big_old']])], 'place_id': places['East']}
-    assert client.put('/scanned-files/places', params=SCOPE, json=body).json() == {'updated': 1}
+    assert client.put('/scanned-files/places', params=SCOPE, json=body).json() == {
+        'updated': 1,
+        'skipped': 0,
+    }
     own = client.get(f"/scanned-files/{files['big_old']}/places").json()
     assert [i['name_en'] for i in own['items']] == ['Testland', 'East']
 
@@ -507,7 +513,107 @@ def test_manual_places_by_catalog_ids(client, world):
     assert client.put('/scanned-files/places', params=SCOPE, json=foreign).status_code == 404
     # Файлы каталога, не известные анализатору, пропускаются.
     unknown = {'catalog_file_ids': [str(uuid.uuid4())], 'place_id': None}
-    assert client.put('/scanned-files/places', json=unknown).json() == {'updated': 0}
+    assert client.put('/scanned-files/places', json=unknown).json() == {'updated': 0, 'skipped': 0}
     both = {'scanned_file_ids': [1], 'catalog_file_ids': [str(uuid.uuid4())], 'place_id': None}
     assert client.put('/scanned-files/places', json=both).status_code == 400
     assert client.put('/scanned-files/places', json={'place_id': None}).status_code == 400
+
+
+def test_manual_places_multi_expand_and_dedup(client, world):
+    places, files = world['places'], world['files']
+    fid = files['big_old']
+    # Город + его страна: предки разворачиваются, дубли убираются.
+    body = {'scanned_file_ids': [fid], 'place_ids': [places['Bigcity'], places['Testland']]}
+    assert client.put('/scanned-files/places', params=SCOPE, json=body).json() == {
+        'updated': 1,
+        'skipped': 0,
+    }
+    own = client.get(f'/scanned-files/{fid}/places').json()
+    assert own['manual'] is True
+    assert [(i['name_en'], i['source']) for i in own['items']] == [
+        ('Testland', 'manual'),
+        ('West', 'manual'),
+        ('Bigcity', 'manual'),
+    ]
+
+
+def test_manual_places_multi_two_cities(client, world):
+    places, files = world['places'], world['files']
+    fid = files['big_old']
+    body = {'scanned_file_ids': [fid], 'place_ids': [places['Bigcity'], places['Seaville']]}
+    assert client.put('/scanned-files/places', json=body).json() == {'updated': 1, 'skipped': 0}
+    own = client.get(f'/scanned-files/{fid}/places').json()
+    assert [(i['name_en'], i['level']) for i in own['items']] == [
+        ('Testland', 'country'),
+        ('West', 'region'),
+        ('Bigcity', 'city'),
+        ('Seaville', 'city'),
+    ]
+    assert all(i['source'] == 'manual' for i in own['items'])
+
+
+def test_manual_places_multi_reset(client, world):
+    places, files = world['places'], world['files']
+    fid = files['big_old']
+    client.put(
+        '/scanned-files/places',
+        json={'scanned_file_ids': [fid], 'place_ids': [places['Seaville']]},
+    )
+    assert client.get(f'/scanned-files/{fid}/places').json()['manual'] is True
+    reset = client.put('/scanned-files/places', json={'scanned_file_ids': [fid], 'place_ids': []})
+    assert reset.json() == {'updated': 1, 'skipped': 0}
+    asyncio.run(_process_places(fid))
+    auto = client.get(f'/scanned-files/{fid}/places').json()
+    assert auto['manual'] is False
+    assert [i['name_en'] for i in auto['items']] == ['Testland', 'West', 'Bigcity']
+
+
+def test_manual_places_by_paths_with_skipped(client, world):
+    places, files = world['places'], world['files']
+    body = {
+        'storage_id': str(MINE),
+        'folder_path': '',
+        'filenames': ['old.jpg', 'new.jpg', 'absent.jpg'],
+        'place_ids': [places['East']],
+    }
+    assert client.put('/scanned-files/places', params=SCOPE, json=body).json() == {
+        'updated': 2,
+        'skipped': 1,
+    }
+    for key in ('big_old', 'big_new'):
+        own = client.get(f"/scanned-files/{files[key]}/places").json()
+        assert [(i['name_en'], i['source']) for i in own['items']] == [
+            ('Testland', 'manual'),
+            ('East', 'manual'),
+        ]
+    # Все файлы отсутствуют → updated=0, skipped=N, ошибки нет.
+    absent = {**body, 'filenames': ['x.jpg', 'y.jpg']}
+    assert client.put('/scanned-files/places', json=absent).json() == {'updated': 0, 'skipped': 2}
+
+
+def test_manual_places_by_paths_scope_and_validation(client, world):
+    places = world['places']
+    # Хранилище вне области — отказ.
+    foreign = {
+        'storage_id': str(FOREIGN),
+        'folder_path': '',
+        'filenames': ['f.jpg'],
+        'place_ids': [places['East']],
+    }
+    assert client.put('/scanned-files/places', params=SCOPE, json=foreign).status_code == 404
+    # filenames без storage_id — ошибка валидации.
+    no_storage = {'folder_path': '', 'filenames': ['old.jpg'], 'place_ids': [places['East']]}
+    assert client.put('/scanned-files/places', json=no_storage).status_code == 400
+    # place_id и place_ids одновременно — ошибка валидации.
+    conflict = {
+        'scanned_file_ids': [world['files']['big_old']],
+        'place_id': places['East'],
+        'place_ids': [places['West']],
+    }
+    assert client.put('/scanned-files/places', json=conflict).status_code == 400
+    # Несуществующее место в мультивыборе — 404.
+    missing = {
+        'scanned_file_ids': [world['files']['big_old']],
+        'place_ids': [places['East'], 999999],
+    }
+    assert client.put('/scanned-files/places', json=missing).status_code == 404

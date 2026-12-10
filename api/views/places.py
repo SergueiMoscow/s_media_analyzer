@@ -14,6 +14,7 @@ from api.deps import (
 from common.exceptions import BadRequest, NotFound
 from repositories.places import (
     clear_manual_geo,
+    files_by_paths,
     files_in_scope_or_none,
     get_ancestors,
     get_file_places,
@@ -27,9 +28,9 @@ from repositories.places import (
 from repositories.scope import Scope
 from schemas.common import Page
 from schemas.places import (
-    FilesSelection,
     FilePlaceOut,
     FilePlacesOut,
+    FilesSelection,
     ManualGeoRequest,
     ManualPlacesRequest,
     PlaceDetailOut,
@@ -162,7 +163,18 @@ async def catalog_file_places(
     return await _file_places_out(session, scanned.id)
 
 
-async def _checked_file_ids(session, body: FilesSelection, scope: Scope) -> list[int]:
+async def _checked_file_ids(session, body: FilesSelection, scope: Scope) -> tuple[list[int], int]:
+    """(id файлов, число пропущенных). Path-выбор пропускает непросканированные файлы;
+    id-выбор требует существования всех (иначе 404)."""
+    if body.filenames is not None:
+        if scope is not None and body.storage_id not in scope:
+            raise NotFound(error_code='not_found', error_message='File not found')
+        return await files_by_paths(
+            session,
+            storage_id=body.storage_id,
+            folder_path=body.folder_path,
+            filenames=body.filenames,
+        )
     checked = await files_in_scope_or_none(
         session,
         scope,
@@ -171,22 +183,29 @@ async def _checked_file_ids(session, body: FilesSelection, scope: Scope) -> list
     )
     if checked is None:
         raise NotFound(error_code='not_found', error_message='File not found')
-    return checked
+    return checked, 0
 
 
 @router.put('/scanned-files/places', response_model=UpdatedOut)
 async def scanned_files_set_places(
     body: ManualPlacesRequest, session=Depends(get_session), scope: Scope = Depends(get_scope)
 ):
-    file_ids = await _checked_file_ids(session, body, scope)
-    place = None
-    if body.place_id is not None:
-        place = await get_place(session, body.place_id)
+    file_ids, skipped = await _checked_file_ids(session, body, scope)
+    if body.place_ids is not None:
+        place_ids = body.place_ids
+    elif body.place_id is not None:
+        place_ids = [body.place_id]
+    else:
+        place_ids = []
+    places = []
+    for place_id in dict.fromkeys(place_ids):
+        place = await get_place(session, place_id)
         if place is None:
             raise _place_not_found()
-    await set_manual_places(session, file_ids, place)
+        places.append(place)
+    await set_manual_places(session, file_ids, places)
     await session.commit()
-    return UpdatedOut(updated=len(file_ids))
+    return UpdatedOut(updated=len(file_ids), skipped=skipped)
 
 
 @router.put('/scanned-files/geo', response_model=UpdatedOut)
@@ -197,10 +216,10 @@ async def scanned_files_set_geo(
         raise BadRequest(
             error_code='incorrect_data', error_message='lat and lon must be set together'
         )
-    file_ids = await _checked_file_ids(session, body, scope)
+    file_ids, skipped = await _checked_file_ids(session, body, scope)
     if body.lat is None:
         await clear_manual_geo(session, file_ids)
     else:
         await set_manual_geo(session, file_ids, body.lat, body.lon)
     await session.commit()
-    return UpdatedOut(updated=len(file_ids))
+    return UpdatedOut(updated=len(file_ids), skipped=skipped)

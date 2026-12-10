@@ -1,4 +1,5 @@
 """Реестр файлов анализатора (scanned_files) и путь к файлу на диске."""
+
 import os
 from uuid import UUID
 
@@ -41,6 +42,20 @@ async def get_by_path(
     return result.scalars().first()
 
 
+async def get_by_paths(
+    session: AsyncSession, storage_id: UUID, folder_path: str, filenames: list[str]
+) -> list[ScannedFile]:
+    """Файлы реестра по путям; отсутствующие (непросканированные) не возвращаются."""
+    result = await session.execute(
+        select(ScannedFile).where(
+            ScannedFile.storage_id == storage_id,
+            ScannedFile.folder_path == folder_path,
+            ScannedFile.filename.in_(set(filenames)),
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def upsert_file(
     session: AsyncSession,
     storage_id: UUID,
@@ -66,9 +81,7 @@ async def upsert_file(
         await session.flush()
         return scanned, True, False
 
-    changed = (
-        existing.size != size or existing.mtime_ns != mtime_ns or existing.status != 'present'
-    )
+    changed = existing.size != size or existing.mtime_ns != mtime_ns or existing.status != 'present'
     existing.size = size
     existing.mtime_ns = mtime_ns
     existing.kind = kind
@@ -146,9 +159,7 @@ async def set_catalog_file_id(
     session: AsyncSession, file_id: int, catalog_file_id: UUID | None
 ) -> None:
     await session.execute(
-        update(ScannedFile)
-        .where(ScannedFile.id == file_id)
-        .values(catalog_file_id=catalog_file_id)
+        update(ScannedFile).where(ScannedFile.id == file_id).values(catalog_file_id=catalog_file_id)
     )
 
 

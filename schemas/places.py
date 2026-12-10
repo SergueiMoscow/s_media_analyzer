@@ -63,7 +63,8 @@ class FilePlacesOut(BaseModel):
 
 
 class FilesSelection(BaseModel):
-    """Файлы: ровно одно из scanned_file_ids / catalog_file_ids (uuid каталога)."""
+    """Файлы: ровно одно из scanned_file_ids / catalog_file_ids (uuid каталога) /
+    storage_id+folder_path+filenames (пути в браузере хранилища)."""
 
     scanned_file_ids: list[int] | None = Field(
         default=None, min_length=1, max_length=MAX_FILES_PER_REQUEST
@@ -71,16 +72,35 @@ class FilesSelection(BaseModel):
     catalog_file_ids: list[UUID] | None = Field(
         default=None, min_length=1, max_length=MAX_FILES_PER_REQUEST
     )
+    storage_id: UUID | None = None
+    folder_path: str = ''
+    filenames: list[str] | None = Field(
+        default=None, min_length=1, max_length=MAX_FILES_PER_REQUEST
+    )
 
     @model_validator(mode='after')
     def _exactly_one(self):
-        if (self.scanned_file_ids is None) == (self.catalog_file_ids is None):
-            raise ValueError('specify exactly one of scanned_file_ids, catalog_file_ids')
+        modes = (
+            self.scanned_file_ids is not None,
+            self.catalog_file_ids is not None,
+            self.filenames is not None,
+        )
+        if sum(modes) != 1:
+            raise ValueError('specify exactly one of scanned_file_ids, catalog_file_ids, filenames')
+        if self.filenames is not None and self.storage_id is None:
+            raise ValueError('storage_id is required with filenames')
         return self
 
 
 class ManualPlacesRequest(FilesSelection):
-    place_id: int | None  # None — сброс на авторасчёт
+    place_id: int | None = None  # одиночный выбор (лайтбокс); None — сброс на авторасчёт
+    place_ids: list[int] | None = None  # мультивыбор; [] — сброс на авторасчёт
+
+    @model_validator(mode='after')
+    def _one_place_mode(self):
+        if self.place_id is not None and self.place_ids is not None:
+            raise ValueError('specify only one of place_id, place_ids')
+        return self
 
 
 class ManualGeoRequest(FilesSelection):
@@ -90,3 +110,4 @@ class ManualGeoRequest(FilesSelection):
 
 class UpdatedOut(BaseModel):
     updated: int
+    skipped: int = 0  # файлы, отсутствующие в реестре (path-выбор); для id-выбора 0

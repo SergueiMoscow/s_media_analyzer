@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.settings import settings
 from db.models import MediaGeo, MediaPlace, Place, ScannedFile
 from repositories.analysis import queue_tasks
+from repositories.scanned_files import get_by_paths
 from repositories.scope import Scope
 
 LEVELS = ('country', 'region', 'city')
@@ -395,19 +396,35 @@ async def files_in_scope_or_none(
 
 
 async def set_manual_places(
-    session: AsyncSession, file_ids: list[int], place: Place | None
+    session: AsyncSession, file_ids: list[int], places: list[Place]
 ) -> None:
-    """Ручная привязка (место + предки) или сброс на авторасчёт (place=None)."""
+    """Ручная привязка нескольких мест (каждое с предками, дедупликация) или сброс
+    на авторасчёт (places=[])."""
     await session.execute(delete(MediaPlace).where(MediaPlace.file_id.in_(file_ids)))
-    if place is None:
+    if not places:
         for file_id in file_ids:
             await queue_tasks(session, file_id, ['places'])
         return
-    chain = [*await get_ancestors(session, place), place]
+    order = {level: idx for idx, level in enumerate(LEVELS)}
+    chain_by_id: dict[int, Place] = {}
+    for place in places:
+        for item in [*await get_ancestors(session, place), place]:
+            chain_by_id[item.id] = item
+    chain = sorted(chain_by_id.values(), key=lambda p: (order.get(p.level, len(LEVELS)), p.id))
     for file_id in file_ids:
         for item in chain:
             session.add(MediaPlace(file_id=file_id, place_id=item.id, source='manual'))
     await session.flush()
+
+
+async def files_by_paths(
+    session: AsyncSession, *, storage_id: UUID, folder_path: str, filenames: list[str]
+) -> tuple[list[int], int]:
+    """id файлов реестра по путям + число пропущенных (не просканированных)."""
+    scanned = await get_by_paths(session, storage_id, folder_path, filenames)
+    found = {s.filename for s in scanned}
+    skipped = len(set(filenames)) - len(found)
+    return sorted(s.id for s in scanned), skipped
 
 
 async def set_manual_geo(
